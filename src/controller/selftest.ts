@@ -1,4 +1,4 @@
-import { tr, type Language } from '../shared/i18n.js';
+import { t, tr, type Language } from '../shared/i18n.js';
 import { esc } from './charts.js';
 import { scenarioSchema, type Scenario } from '../shared/scenario.js';
 import type { RunRecord } from './runner.js';
@@ -63,8 +63,9 @@ export function evaluateSelfTest(run: RunRecord, expectRelay: boolean): SelfTest
   const relayOnly = paths.length > 0 && paths.every((path) => path.startsWith('relay'));
   add('mediaPath', paths.length === 0 || (expectRelay && !relayOnly) ? 'fail' : 'ok', paths.join(', ') || undefined);
 
-  const cpu = step.botCpuP95Pct ?? 0;
-  add('botLoad', cpu > run.scenario.slo.maxBotCpuPct ? 'warn' : 'ok', `${cpu} %`);
+  const cpu = step.botCpuP95Pct;
+  if (cpu === null) add('botLoad', 'warn', t('selftest.noCpu'));
+  else add('botLoad', cpu > run.scenario.slo.maxBotCpuPct ? 'warn' : 'ok', `${cpu} %`);
 
   return { ok: !checks.some((c) => c.status === 'fail'), checks };
 }

@@ -52,6 +52,7 @@ umstellen. Laufprotokolle, Gründe und API-Fehler kommen vom Server, ihre Sprach
 | `meeting.presentationUrl` | Alternative zur Datei: URL, die BBB selbst abruft. BBB lehnt private Adressen ab |
 | `roles[].muted` | Mikrofon bleibt stumm. Standard ist freigeschaltet, sonst fehlt die Last der Audio-Mischung |
 | `roles[].nextSlideEverySeconds` | Der Presenter blättert im angegebenen Abstand weiter |
+| `roles[].screenshare` | Genau ein Nutzer pro Sitzung (`count: 1`), weil BBB nur einen Presenter hat |
 | `slo` | Grenzwerte pro Stufe, optional auch Prometheus-Abfragen |
 | `bot` | CPU, RAM und `/dev/shm` pro Bot |
 
@@ -61,7 +62,15 @@ umstellen. Laufprotokolle, Gründe und API-Fehler kommen vom Server, ihre Sprach
 |---|---|
 | bestanden | Alle Grenzwerte eingehalten |
 | Grenze | Grenzwert verletzt, erwartete Medien fehlen oder BBB meldet andere Teilnehmer- oder Kamerazahlen. Der Lauf endet |
-| ungültig | Die Bots selbst waren überlastet, die Stufe sagt nichts über BBB aus |
+| ungültig | Die Bots selbst waren überlastet oder abgestürzt, die Stufe sagt nichts über BBB aus |
+
+Drei Regeln verhindern, dass ein Problem im Durchschnitt untergeht:
+
+- **Bots ohne Medien:** Wer kein Audio oder Video empfängt, obwohl jemand sendet, zählt einzeln. Mehr als
+  `slo.maxNoMediaPct` (Standard 2 %) verletzen die Grenze.
+- **Sender:** Fehlt der Presenter, eine Kamera oder ein Sprecher, ist die Stufe nicht bestanden. Ist ein Sender
+  überlastet, ist sie ungültig, auch wenn alle Zuhörer ruhig laufen.
+- **Teilnehmerzahl:** Abweichungen von der BBB-API sind nur im Rahmen von `slo.maxJoinFailurePct` erlaubt.
 
 `getMeetingInfo` meldet in BBB 3 und 4 bei `listenerCount` 0, reine Zuhörer zählen als Voice-Teilnehmer. Das
 Tool prüft deshalb nur Teilnehmer und Kameras.
@@ -178,7 +187,7 @@ Join-Parameter der Bots mit den offiziellen Playwright-Tests von BBB, ganz ohne 
 
 ```sh
 node scripts/check-selectors.mjs                 # neueste stabile Version jeder Linie ab 3.0
-node scripts/check-selectors.mjs v3.0.40 v4.0.1  # bestimmte Versionen
+node scripts/check-selectors.mjs v3.0.44 v4.0.8  # bestimmte Versionen
 ```
 
 Fehlt etwas, endet es mit einem Fehler. [.github/workflows/selector-check.yml](.github/workflows/selector-check.yml)
@@ -251,10 +260,10 @@ meeting:
 ### 1. Images bauen
 
 ```sh
-docker build --target controller -t REGISTRY/bbb-stress/controller:0.3.0 .
-docker build --target bot -t REGISTRY/bbb-stress/bot:0.3.0 .
-docker push REGISTRY/bbb-stress/controller:0.3.0
-docker push REGISTRY/bbb-stress/bot:0.3.0
+docker build --target controller -t REGISTRY/bbb-stress/controller:0.4.0 .
+docker build --target bot -t REGISTRY/bbb-stress/bot:0.4.0 .
+docker push REGISTRY/bbb-stress/controller:0.4.0
+docker push REGISTRY/bbb-stress/bot:0.4.0
 ```
 
 ### 2. Konfiguration als Secret anlegen
@@ -264,7 +273,6 @@ Geheimnisse gehören nicht ins Repo. Vorlage:
 ```yaml
 adminToken: "<openssl rand -hex 24>"
 language: de
-publicUrl: http://bbb-stress.NAMESPACE.svc:8080
 prometheusUrl: http://prometheus.example:9090
 targets:
   testserver:
@@ -273,10 +281,6 @@ targets:
     checksum: sha256
     proxy: { server: http://proxy.example.org:3128 }
     webrtcIpPolicy: disable_non_proxied_udp
-backend:
-  type: kubernetes
-  namespace: NAMESPACE
-  image: REGISTRY/bbb-stress/bot:0.3.0
 ```
 
 ```sh
@@ -291,15 +295,16 @@ Nutzt BBB ein Zertifikat einer internen CA, kommt diese als Secret mit dem Schl�
 ```sh
 helm upgrade --install bbb-stress deploy/helm/bbb-stress-tool -n NAMESPACE \
   --set existingSecret=bbb-stress-config \
-  --set image.controller=REGISTRY/bbb-stress/controller:0.3.0 \
-  --set image.bot=REGISTRY/bbb-stress/bot:0.3.0 \
+  --set image.controller=REGISTRY/bbb-stress/controller:0.4.0 \
+  --set image.bot=REGISTRY/bbb-stress/bot:0.4.0 \
   --set ingress.enabled=true --set ingress.host=bbb-stress.example.org
 ```
 
 In Rancher lässt sich das Chart auch über ein Git-Repository unter *Apps → Repositories* einbinden.
 
-**Hinweis zum Secret:** Mit `existingSecret` muss das Secret alle Pflichtfelder enthalten, also auch den
-Block `backend`.
+**Bot-Einstellungen:** Image, Node-Pool, Tolerations, Pull-Secrets und die interne Adresse des Controllers kommen aus den
+Helm-Werten, auch mit `existingSecret`. Ein Block `backend` oder `publicUrl` im Secret überschreibt sie. Ein Secret aus
+Version 0.3 enthält noch `backend.image` und muss deshalb angepasst werden, sonst startet weiter das alte Bot-Image.
 
 ### Rechte im Cluster
 

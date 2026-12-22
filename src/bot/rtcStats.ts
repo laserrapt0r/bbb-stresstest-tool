@@ -7,8 +7,9 @@ export const trackPeerConnections = `(() => {
   const Native = window.RTCPeerConnection;
   if (!Native || window.__stressPcs) return;
   window.__stressPcs = [];
+  let next = 0;
   window.RTCPeerConnection = class extends Native {
-    constructor(...args) { super(...args); window.__stressPcs.push(this); }
+    constructor(...args) { super(...args); this.__stressId = next++; window.__stressPcs.push(this); }
   };
 })();`;
 
@@ -31,14 +32,16 @@ const readStats = (): Promise<RawTotals> =>
     const paths: string[] = [];
 
     await Promise.all(
-      pcs.map(async (pc, pcIndex) => {
+      pcs.map(async (pc) => {
+        // A list index would shift when a connection closes, and the counters of all others would restart.
+        const pcId = (pc as unknown as { __stressId: number }).__stressId;
         if (pc.connectionState === 'connected') totals.connected += 1;
         const report = await pc.getStats();
         const byId = new Map<string, any>();
         report.forEach((entry: any) => byId.set(entry.id, entry));
         for (const entry of byId.values()) {
           if (entry.type === 'inbound-rtp') {
-            totals.streams[`${pcIndex}:${entry.id}`] = {
+            totals.streams[`${pcId}:${entry.id}`] = {
               kind: entry.kind,
               packets: entry.packetsReceived ?? 0,
               lost: entry.packetsLost ?? 0,
@@ -87,12 +90,21 @@ export async function readCgroupCpu(): Promise<(CgroupCpu & { limitCores: number
   }
 }
 
+const PAGE_TIMEOUT_MS = 10_000;
+const EMPTY: RawTotals = { streams: {}, connected: 0 };
+
 export class StatsCollector {
   private previous: RawTotals['streams'] = {};
   private previousCpu?: CgroupCpu;
 
   async sample(page: Page): Promise<BotSample> {
-    const raw = await page.evaluate(readStats);
+    // An overloaded page may never answer. The CPU value has to get out anyway, it explains why.
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), PAGE_TIMEOUT_MS); });
+    const reading = page.evaluate(readStats);
+    reading.catch(() => undefined); // may still fail after the timeout won
+    const answer = await Promise.race([reading, timeout]).finally(() => clearTimeout(timer));
+    const raw = answer ?? EMPTY;
     const sample: BotSample = {
       audioPackets: 0,
       audioLost: 0,
@@ -105,6 +117,7 @@ export class StatsCollector {
       ...(raw.jitterMs !== undefined ? { jitterMs: raw.jitterMs } : {}),
       ...(raw.rttMs !== undefined ? { rttMs: raw.rttMs } : {}),
       ...(raw.mediaPath !== undefined ? { mediaPath: raw.mediaPath } : {}),
+      ...(answer ? {} : { stalled: true }),
     };
     for (const [id, now] of Object.entries(raw.streams)) {
       const before = this.previous[id] ?? { kind: now.kind, packets: 0, lost: 0, frames: 0, freezes: 0 };
@@ -121,7 +134,7 @@ export class StatsCollector {
         sample.freezes += Math.max(0, now.freezes - before.freezes);
       }
     }
-    this.previous = raw.streams;
+    if (answer) this.previous = raw.streams;
 
     const cpu = await readCgroupCpu();
     if (cpu && this.previousCpu) {

@@ -6,7 +6,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { buildSlots, resourceNeed, usersPerStep, validatePlan } from '../shared/plan.js';
 import { setLanguage, t, type Language } from '../shared/i18n.js';
-import type { Heartbeat } from '../shared/protocol.js';
+import { heartbeatSchema } from '../shared/protocol.js';
 import { scenarioSchema, type Scenario } from '../shared/scenario.js';
 import { ExternalBackend, KubernetesBackend, type BotBackend } from './backend.js';
 import { loadConfig } from './config.js';
@@ -25,16 +25,20 @@ await store.init();
 const backend: BotBackend =
   config.backend.type === 'kubernetes' ? new KubernetesBackend(config.backend, config.publicUrl) : new ExternalBackend();
 
+const notSaved = (err: unknown) => console.error(t('run.notSaved', { error: String(err) }));
+
 // A controller restart cannot resume a run, so a run left open has to say so.
 for (const run of await store.listRuns()) {
   if (run.phase !== 'finished') {
-    await store.saveRun({ ...run, phase: 'finished', outcome: 'error', message: t('run.restarted') });
+    // Its job would hold the quota until the deadline.
+    await backend.stop(run.id).catch((err) => console.error(t('run.botsNotRemoved', { error: String(err) })));
+    await store.saveRun({ ...run, phase: 'finished', outcome: 'error', message: t('run.restarted') }).catch(notSaved);
   }
 }
 
 for (const series of await store.listSeries()) {
   if (series.state === 'running') {
-    await store.saveSeries({ ...series, state: 'error', pausing: false, message: t('run.restarted') });
+    await store.saveSeries({ ...series, state: 'error', pausing: false, message: t('run.restarted') }).catch(notSaved);
   }
 }
 
@@ -150,11 +154,13 @@ app.get('/charts.js', async (_req, reply) => reply.type('text/javascript').send(
 app.get('/charts.css', async (_req, reply) => reply.type('text/css').send(await readFile(join(uiDir, 'charts.css'))));
 app.get('/metrics', async (_req, reply) => reply.type('text/plain; version=0.0.4').send(renderMetrics([...active.values()])));
 
-app.post<{ Params: { id: string }; Body: Heartbeat }>('/internal/runs/:id/heartbeat', async (req, reply) => {
+app.post<{ Params: { id: string } }>('/internal/runs/:id/heartbeat', async (req, reply) => {
   const run = active.get(req.params.id);
   if (!run) return { command: 'stop' };
   if (!sameToken(bearer(req), run.token)) return reply.code(401).send({ error: t('api.badToken') });
-  return run.heartbeat(req.body);
+  const parsed = heartbeatSchema.safeParse(req.body);
+  if (!parsed.success) return reply.code(400).send({ error: z.prettifyError(parsed.error) });
+  return run.heartbeat(parsed.data);
 });
 
 app.register(async (admin) => {

@@ -12,6 +12,16 @@ export interface StepInput {
   prometheus: { name: string; value: number; max: number }[];
   /** Media the plan promises. Without a check, a step without any media would pass. */
   expect: { audio: boolean; video: boolean };
+  /** What each joined bot must receive. Silent bots vanish from every ratio, so they are counted here. */
+  receivers?: { botId: string; audio: boolean; video: boolean }[];
+  /** Bots that send camera, screen or voice. One of them failing or stuttering affects everybody. */
+  senders?: string[];
+  /** Roles of senders that are not in the meeting. */
+  missingSenders?: string[];
+  /** Bots that broke on their own side: browser crash, no more heartbeat. */
+  generatorFaults?: number;
+  /** Meetings for which the BBB API gave no answer. */
+  bbbNoAnswer?: number;
   /** Counts as seen by the BBB API, if available. */
   bbb?: { participants: number; expectedParticipants: number; videos: number; expectedVideos: number };
 }
@@ -29,6 +39,8 @@ export interface StepResult {
   audioPackets: number;
   videoPackets: number;
   framesDecoded: number;
+  /** Share of joined bots that received none of the audio or video they should. */
+  noMediaPct?: number;
   botCpuP95Pct: number | null;
   botThrottledP95Pct: number | null;
   mediaPaths: Record<string, number>;
@@ -49,6 +61,28 @@ function freezesPerStreamMinute({ samples, windowSeconds }: StepInput): number {
   const intervalSeconds = windowSeconds / (samples.length / new Set(samples.map((x) => x.botId)).size);
   const freezes = samples.reduce((t, x) => t + x.sample.freezes, 0);
   return round((freezes / streamIntervals) * (60 / intervalSeconds));
+}
+
+/** P95 over all samples, or that of the worst sender if higher: few senders vanish among many listeners. */
+function loadP95({ samples, senders = [] }: StepInput, pick: (s: BotSample) => number | undefined): number | null {
+  const p95 = (list: StepInput['samples']) =>
+    percentile(list.map((x) => pick(x.sample)).filter((v): v is number => v !== undefined), 95);
+  const values = [p95(samples), ...senders.map((id) => p95(samples.filter((x) => x.botId === id)))].filter((v) => v !== null);
+  return values.length ? Math.max(...values) : null;
+}
+
+/** Bots that sent samples all along without the media they should receive. */
+function botsWithoutMedia({ samples, receivers = [] }: StepInput): number {
+  const totals = new Map<string, { audio: number; video: number }>();
+  for (const { botId, sample } of samples) {
+    if (sample.stalled) continue;
+    const total = totals.get(botId) ?? { audio: 0, video: 0 };
+    totals.set(botId, { audio: total.audio + sample.audioPackets, video: total.video + sample.framesDecoded });
+  }
+  return receivers.filter((r) => {
+    const got = totals.get(r.botId);
+    return got && ((r.audio && got.audio === 0) || (r.video && got.video === 0));
+  }).length;
 }
 
 export function evaluateStep(input: StepInput, slo: Slo): StepResult {
@@ -75,8 +109,9 @@ export function evaluateStep(input: StepInput, slo: Slo): StepResult {
     audioPackets: sum((s) => s.audioPackets),
     videoPackets: sum((s) => s.videoPackets),
     framesDecoded: sum((s) => s.framesDecoded),
-    botCpuP95Pct: percentile(defined((s) => s.cpuPct), 95),
-    botThrottledP95Pct: percentile(defined((s) => s.throttledPct), 95),
+    noMediaPct: input.receivers?.length ? round((botsWithoutMedia(input) / input.receivers.length) * 100) : 0,
+    botCpuP95Pct: loadP95(input, (s) => s.cpuPct),
+    botThrottledP95Pct: loadP95(input, (s) => s.throttledPct),
     mediaPaths,
   };
 
@@ -88,6 +123,7 @@ export function evaluateStep(input: StepInput, slo: Slo): StepResult {
     [t('slo.jitter'), result.jitterP95Ms, slo.maxJitterMs],
     [t('slo.rtt'), result.rttP95Ms, slo.maxRttMs],
     [t('slo.freezes'), result.freezesPerMinute, slo.maxFreezesPerMinute],
+    [t('slo.noMedia'), result.noMediaPct ?? 0, slo.maxNoMediaPct],
   ];
   for (const [name, value, max] of limits) {
     if (value !== null && value > max) result.reasons.push(`${name}: ${value} > ${max}`);
@@ -97,12 +133,16 @@ export function evaluateStep(input: StepInput, slo: Slo): StepResult {
   }
   if (input.expect.audio && result.audioPackets === 0) result.reasons.push(t('slo.noAudio'));
   if (input.expect.video && result.framesDecoded === 0) result.reasons.push(t('slo.noVideo'));
+  if (input.missingSenders?.length) result.reasons.push(t('slo.missingSenders', { roles: [...new Set(input.missingSenders)].join(', ') }));
+  if (input.bbbNoAnswer) result.reasons.push(t('slo.bbbNoAnswer', { count: input.bbbNoAnswer }));
   if (input.bbb) {
     const { participants, expectedParticipants, videos, expectedVideos } = input.bbb;
-    if (participants !== expectedParticipants) {
+    // Bots within the allowed join failures are already accounted for.
+    const off = (actual: number, expected: number) => Math.abs(actual - expected) > Math.floor((expected * slo.maxJoinFailurePct) / 100);
+    if (off(participants, expectedParticipants)) {
       result.reasons.push(t('slo.bbbParticipants', { actual: participants, expected: expectedParticipants }));
     }
-    if (videos !== expectedVideos) result.reasons.push(t('slo.bbbCameras', { actual: videos, expected: expectedVideos }));
+    if (off(videos, expectedVideos)) result.reasons.push(t('slo.bbbCameras', { actual: videos, expected: expectedVideos }));
   }
   if (result.reasons.length) result.verdict = 'fail';
 
@@ -114,6 +154,11 @@ export function evaluateStep(input: StepInput, slo: Slo): StepResult {
   if ((result.botThrottledP95Pct ?? 0) > slo.maxBotThrottledPct) {
     invalid.push(t('slo.botThrottled', { value: result.botThrottledP95Pct ?? 0, max: slo.maxBotThrottledPct }));
   }
+  // A single crashed pod among hundreds is tolerated like a failed join.
+  const faults = input.generatorFaults ?? 0;
+  if (faults > (input.expectedBots * slo.maxJoinFailurePct) / 100) invalid.push(t('slo.generatorFaults', { count: faults }));
+  const stalled = new Set(input.samples.filter((x) => x.sample.stalled).map((x) => x.botId)).size;
+  if (stalled > (input.expectedBots * slo.maxJoinFailurePct) / 100) invalid.push(t('slo.stalled', { count: stalled }));
   if (input.expectedBots > 0 && reporting === 0) invalid.push(t('slo.noSamples'));
   if (invalid.length) {
     result.verdict = 'invalid';

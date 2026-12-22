@@ -35,6 +35,8 @@ export const sloSchema = z.object({
   maxRttMs: z.number().positive().default(400),
   /** Video freezes per received stream and minute. Over TCP this is the key signal: TCP hides loss. */
   maxFreezesPerMinute: z.number().min(0).default(3),
+  /** Share of joined bots that receive no audio or no video at all although somebody sends it. */
+  maxNoMediaPct: z.number().min(0).default(2),
   /** Above these values the load generator is the bottleneck: the step is invalid, not failed. */
   maxBotCpuPct: z.number().positive().default(85),
   maxBotThrottledPct: z.number().min(0).default(10),

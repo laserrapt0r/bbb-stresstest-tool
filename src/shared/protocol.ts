@@ -1,6 +1,8 @@
+import { z } from 'zod';
 import type { Role } from './scenario.js';
 
-export type BotState = 'idle' | 'joining' | 'joined' | 'failed' | 'lost' | 'stopped';
+const botState = z.enum(['idle', 'joining', 'joined', 'failed', 'lost', 'stopped']);
+export type BotState = z.infer<typeof botState>;
 
 /** Everything a bot needs. The API secret stays in the controller. */
 export interface Assignment {
@@ -19,33 +21,42 @@ export interface BotNetwork {
   extraChromiumArgs?: string[];
 }
 
-/** One heartbeat interval of one bot. Counters are deltas. */
-export interface BotSample {
-  audioPackets: number;
-  audioLost: number;
-  videoPackets: number;
-  videoLost: number;
-  framesDecoded: number;
-  freezes: number;
-  /** Inbound video streams of this interval. */
-  videoStreams: number;
-  jitterMs?: number;
-  rttMs?: number;
-  /** e.g. relay/tcp or host/udp */
-  mediaPath?: string;
-  connected: number;
-  cpuPct?: number;
-  throttledPct?: number;
-}
+const count = z.number().min(0);
 
-export interface Heartbeat {
-  botId: string;
-  state: BotState;
-  error?: string;
-  joinSeconds?: number;
-  sample?: BotSample;
-  missingSelectors?: string[];
-}
+/** One heartbeat interval of one bot. Counters are deltas. */
+const sampleSchema = z.object({
+  audioPackets: count,
+  audioLost: count,
+  videoPackets: count,
+  videoLost: count,
+  framesDecoded: count,
+  freezes: count,
+  /** Inbound video streams of this interval. */
+  videoStreams: count,
+  jitterMs: count.optional(),
+  rttMs: count.optional(),
+  /** e.g. relay/tcp or host/udp */
+  mediaPath: z.string().max(60).optional(),
+  connected: count,
+  cpuPct: count.optional(),
+  throttledPct: count.optional(),
+  /** The page did not answer in time, so the media counters of this interval are missing. */
+  stalled: z.boolean().optional(),
+});
+export type BotSample = z.infer<typeof sampleSchema>;
+
+/** Bots are only half trusted: their token is readable in the job, and the UI shows these values. */
+export const heartbeatSchema = z.object({
+  botId: z.string().min(1).max(253),
+  state: botState,
+  error: z.string().transform((text) => text.slice(0, 500)).optional(),
+  /** The bot itself broke, e.g. its browser crashed. That says nothing about the server. */
+  generatorFault: z.boolean().optional(),
+  joinSeconds: count.optional(),
+  sample: sampleSchema.optional(),
+  missingSelectors: z.array(z.string().max(60)).max(50).optional(),
+});
+export type Heartbeat = z.infer<typeof heartbeatSchema>;
 
 export type BotCommand =
   | { command: 'wait'; pollMs: number }

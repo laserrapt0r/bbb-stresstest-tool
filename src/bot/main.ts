@@ -42,13 +42,19 @@ function chromiumArgs(a: Assignment): string[] {
   return args;
 }
 
+/** A join URL carries the password and checksum of its bot, and errors end up in logs and reports. */
+const describe = (err: unknown) =>
+  (err instanceof Error ? err.message : String(err)).split('\n')[0]!.replace(/https?:\/\/\S+/g, '<url>');
+
 class Bot {
   private state: BotState = 'idle';
   private error: string | undefined;
+  private generatorFault = false;
   private joinSeconds: number | undefined;
   private missingSelectors: string[] | undefined;
   private browser: Browser | undefined;
   private page: Page | undefined;
+  private stopping = false;
   private lastControllerContact = Date.now();
   private readonly stats = new StatsCollector();
   private slideTimer: NodeJS.Timeout | undefined;
@@ -70,11 +76,20 @@ class Bot {
       botId,
       state: this.state,
       ...(this.error ? { error: this.error } : {}),
+      ...(this.generatorFault ? { generatorFault: true } : {}),
       ...(this.joinSeconds !== undefined ? { joinSeconds: this.joinSeconds } : {}),
       ...(sample ? { sample } : {}),
       ...(this.missingSelectors ? { missingSelectors: this.missingSelectors } : {}),
     };
     return this.post(`/internal/runs/${runId}/heartbeat`, body);
+  }
+
+  private broken(error: string): void {
+    if (this.stopping) return;
+    this.generatorFault = true;
+    this.state = 'lost';
+    this.error = error;
+    console.error(error);
   }
 
   private async join(a: Assignment): Promise<void> {
@@ -93,8 +108,12 @@ class Bot {
       });
       await context.addInitScript(trackPeerConnections);
       this.page = await context.newPage();
+      // Usually out of memory: the renderer or the whole browser is gone.
+      this.page.on('crash', () => this.broken('Page crashed'));
+      this.browser.on('disconnected', () => this.broken('Browser crashed'));
       this.missingSelectors = await joinMeeting(this.page, a.joinUrl, a.role, { probe: a.probe });
       this.joinSeconds = (Date.now() - started) / 1000;
+      if (this.generatorFault) return;
       this.state = 'joined';
       if (a.role.nextSlideEverySeconds) {
         this.slideTimer = setInterval(() => {
@@ -102,8 +121,9 @@ class Bot {
         }, a.role.nextSlideEverySeconds * 1000);
       }
     } catch (err) {
+      if (this.generatorFault) return;
       this.state = 'failed';
-      this.error = err instanceof Error ? err.message.split('\n')[0] : String(err);
+      this.error = describe(err);
       console.error(`Join failed: ${this.error}`);
     }
   }
@@ -118,8 +138,10 @@ class Bot {
     try {
       return await this.stats.sample(this.page);
     } catch (err) {
-      this.state = 'lost';
-      this.error = err instanceof Error ? err.message.split('\n')[0] : String(err);
+      if (!this.generatorFault) {
+        this.state = 'lost';
+        this.error = describe(err);
+      }
       return undefined;
     }
   }
@@ -144,6 +166,7 @@ class Bot {
       if (command.command === 'join') void this.join(command.assignment);
     }
     if (this.slideTimer) clearInterval(this.slideTimer);
+    this.stopping = true;
     this.state = 'stopped';
     await this.browser?.close().catch(() => undefined);
     await this.heartbeat().catch(() => undefined);

@@ -51,11 +51,14 @@ spec:
           livenessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 10
-          {{- if .Values.caSecret }}
           env:
+            # Settings of the bots. Values in config.yaml take precedence.
+            - name: CONFIG_DEFAULTS
+              value: {{ include "bbb-stress.defaults" . | quote }}
+            {{- if .Values.caSecret }}
             - name: NODE_EXTRA_CA_CERTS
               value: /etc/bbb-stress-ca/ca.crt
-          {{- end }}
+            {{- end }}
           resources: {{- toYaml .Values.controller.resources | nindent 12 }}
           volumeMounts:
             - name: config

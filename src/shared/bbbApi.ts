@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ProxyAgent, fetch as undiciFetch } from 'undici';
+import { t } from './i18n.js';
 
 export type ChecksumAlgorithm = 'sha1' | 'sha256' | 'sha384' | 'sha512';
 
@@ -91,7 +92,7 @@ export class BbbClient {
     const body = presentation ? presentationXml(presentation) : undefined;
     const xml = await this.call('create', params, body);
     if (xmlTag(xml, 'returncode') !== 'SUCCESS') {
-      throw new Error(`create fehlgeschlagen: ${xmlTag(xml, 'messageKey')} ${xmlTag(xml, 'message')}`);
+      throw new Error(t('bbb.createFailed', { key: xmlTag(xml, 'messageKey') ?? '', message: xmlTag(xml, 'message') ?? '' }));
     }
   }
 

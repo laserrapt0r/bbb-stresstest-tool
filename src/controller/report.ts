@@ -3,7 +3,7 @@ import type { Run, RunRecord } from './runner.js';
 
 const COLUMNS = [
   'usersPerMeeting', 'totalUsers', 'verdict', 'joinFailurePct', 'joinP95Seconds', 'audioLossPct', 'videoLossPct',
-  'jitterP95Ms', 'rttP95Ms', 'freezesPerMinute', 'audioPackets', 'videoPackets', 'framesDecoded', 'botCpuP95Pct', 'botThrottledP95Pct',
+  'jitterP95Ms', 'rttP95Ms', 'freezesPerMinute', 'audioPackets', 'videoPackets', 'framesDecoded', 'noMediaPct', 'botCpuP95Pct', 'botThrottledP95Pct',
 ] as const;
 
 const csvCell = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`;

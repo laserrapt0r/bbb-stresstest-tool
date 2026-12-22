@@ -51,6 +51,7 @@ come from the server, and `language` (`de` or `en`, default `en`) in the configu
 | `meeting.presentationUrl` | Alternative to the file: a URL BBB fetches itself. BBB rejects private addresses |
 | `roles[].muted` | Keeps the microphone muted. The default is unmuted, otherwise the audio mixing load is missing |
 | `roles[].nextSlideEverySeconds` | The presenter moves to the next slide in this interval |
+| `roles[].screenshare` | Exactly one user per meeting (`count: 1`), because BBB has only one presenter |
 | `slo` | Limits per step, optionally with Prometheus queries |
 | `bot` | CPU, RAM and `/dev/shm` per bot |
 
@@ -60,7 +61,15 @@ come from the server, and `language` (`de` or `en`, default `en`) in the configu
 |---|---|
 | passed | All limits were met |
 | limit | A limit was violated, expected media is missing, or BBB reports other participant or camera counts. The run ends |
-| invalid | The bots themselves were overloaded, the step says nothing about BBB |
+| invalid | The bots themselves were overloaded or crashed, the step says nothing about BBB |
+
+Three rules keep a problem from disappearing in the average:
+
+- **Bots without media:** Every bot that receives no audio or video although somebody sends it is counted. More than
+  `slo.maxNoMediaPct` (default 2 %) violate the limit.
+- **Senders:** If the presenter, a camera or a speaker is missing, the step does not pass. If a sender is overloaded, the
+  step is invalid, even if all listeners run smoothly.
+- **Participant count:** Differences to the BBB API are only tolerated within `slo.maxJoinFailurePct`.
 
 In BBB 3 and 4, `getMeetingInfo` reports `listenerCount` 0 and counts pure listeners as voice participants. The
 tool therefore only checks participants and cameras.
@@ -172,7 +181,7 @@ the bots with BBB's official Playwright tests, without needing a server:
 
 ```sh
 node scripts/check-selectors.mjs                 # newest stable release of each line from 3.0 on
-node scripts/check-selectors.mjs v3.0.40 v4.0.1  # specific releases
+node scripts/check-selectors.mjs v3.0.44 v4.0.8  # specific releases
 ```
 
 It exits with an error if something is missing. [.github/workflows/selector-check.yml](.github/workflows/selector-check.yml)
@@ -243,10 +252,10 @@ meeting:
 ### 1. Build the images
 
 ```sh
-docker build --target controller -t REGISTRY/bbb-stress/controller:0.3.0 .
-docker build --target bot -t REGISTRY/bbb-stress/bot:0.3.0 .
-docker push REGISTRY/bbb-stress/controller:0.3.0
-docker push REGISTRY/bbb-stress/bot:0.3.0
+docker build --target controller -t REGISTRY/bbb-stress/controller:0.4.0 .
+docker build --target bot -t REGISTRY/bbb-stress/bot:0.4.0 .
+docker push REGISTRY/bbb-stress/controller:0.4.0
+docker push REGISTRY/bbb-stress/bot:0.4.0
 ```
 
 ### 2. Create the configuration as a secret
@@ -256,7 +265,6 @@ Secrets do not belong in the repo. Template:
 ```yaml
 adminToken: "<openssl rand -hex 24>"
 language: en
-publicUrl: http://bbb-stress.NAMESPACE.svc:8080
 prometheusUrl: http://prometheus.example:9090
 targets:
   testserver:
@@ -265,10 +273,6 @@ targets:
     checksum: sha256
     proxy: { server: http://proxy.example.org:3128 }
     webrtcIpPolicy: disable_non_proxied_udp
-backend:
-  type: kubernetes
-  namespace: NAMESPACE
-  image: REGISTRY/bbb-stress/bot:0.3.0
 ```
 
 ```sh
@@ -283,15 +287,16 @@ If BBB uses a certificate of an internal CA, add the CA as a secret with the key
 ```sh
 helm upgrade --install bbb-stress deploy/helm/bbb-stress-tool -n NAMESPACE \
   --set existingSecret=bbb-stress-config \
-  --set image.controller=REGISTRY/bbb-stress/controller:0.3.0 \
-  --set image.bot=REGISTRY/bbb-stress/bot:0.3.0 \
+  --set image.controller=REGISTRY/bbb-stress/controller:0.4.0 \
+  --set image.bot=REGISTRY/bbb-stress/bot:0.4.0 \
   --set ingress.enabled=true --set ingress.host=bbb-stress.example.org
 ```
 
 In Rancher, you can also add the chart through a Git repository under *Apps → Repositories*.
 
-**Note on the secret:** With `existingSecret`, the secret must contain all required fields, including the
-`backend` block.
+**Bot settings:** Image, node pool, tolerations, pull secrets and the internal address of the controller come from the Helm
+values, also with `existingSecret`. A `backend` block or `publicUrl` in the secret overrides them. A secret from version 0.3
+still contains `backend.image`, so adjust it, otherwise the old bot image keeps starting.
 
 ### Cluster permissions
 

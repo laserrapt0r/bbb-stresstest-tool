@@ -5,6 +5,7 @@ import { BbbClient, escapeXml, presentationXml, signQuery, xmlTag } from '../src
 import { dictionaries, setLanguage, t } from '../src/shared/i18n.ts';
 import { evaluateStep, percentile, type StepInput } from '../src/shared/evaluate.ts';
 import { buildSlots, parseBytes, parseCpu, resourceNeed, usersPerStep, validatePlan } from '../src/shared/plan.ts';
+import { heartbeatSchema } from '../src/shared/protocol.ts';
 import { scenarioSchema, sloSchema } from '../src/shared/scenario.ts';
 import { joinUserdata } from '../src/bot/userdata.ts';
 
@@ -142,6 +143,58 @@ test('Evaluation: overloaded bots make even a bad step invalid', () => {
 
 test('Evaluation: no pass without media values', () => {
   assert.equal(evaluateStep(input({ samples: [] }), slo).verdict, 'invalid');
+});
+
+test('Evaluation: bots without media fail the step even if others receive plenty', () => {
+  const samples = Array.from({ length: 100 }, (_, i) => ({ botId: `b${i}`, sample: sample(i < 30 ? { audioPackets: 0 } : {}) }));
+  const receivers = samples.map(({ botId }) => ({ botId, audio: true, video: true }));
+  const r = evaluateStep(input({ expectedBots: 100, samples, receivers }), slo);
+  assert.equal(r.noMediaPct, 30);
+  assert.equal(r.verdict, 'fail');
+  assert.equal(evaluateStep(input({ expectedBots: 100, samples, receivers: receivers.map((x) => ({ ...x, audio: false })) }), slo).verdict, 'pass');
+});
+
+test('Evaluation: a missing sender or a silent BBB API is a failure', () => {
+  assert.match(evaluateStep(input({ missingSenders: ['presenter'] }), slo).reasons.join(), /presenter/);
+  assert.equal(evaluateStep(input({ bbbNoAnswer: 1 }), slo).verdict, 'fail');
+});
+
+test('Evaluation: an overloaded sender counts although many idle listeners surround it', () => {
+  const samples = Array.from({ length: 100 }, (_, i) => ({ botId: `b${i}`, sample: sample({ cpuPct: i < 2 ? 100 : 20 }) }));
+  assert.equal(evaluateStep(input({ expectedBots: 100, samples }), slo).verdict, 'pass');
+  const r = evaluateStep(input({ expectedBots: 100, samples, senders: ['b0', 'b1'] }), slo);
+  assert.equal(r.botCpuP95Pct, 100);
+  assert.equal(r.verdict, 'invalid');
+});
+
+test('Evaluation: broken bots void the step beyond the tolerated share', () => {
+  assert.equal(evaluateStep(input({ expectedBots: 10, lostBots: 1, generatorFaults: 1 }), slo).verdict, 'invalid');
+  assert.equal(evaluateStep(input({ expectedBots: 100, lostBots: 1, generatorFaults: 1 }), slo).verdict, 'pass');
+  assert.equal(evaluateStep(input({ samples: [{ botId: 'a', sample: sample({ stalled: true }) }] }), slo).verdict, 'invalid');
+});
+
+test('Evaluation: BBB counts tolerate the allowed join failures', () => {
+  const bbb = { participants: 99, expectedParticipants: 100, videos: 1, expectedVideos: 1 };
+  assert.equal(evaluateStep(input({ expectedBots: 100, failedBots: 1, bbb }), slo).verdict, 'pass');
+});
+
+test('Seats: a fill role with moderators leaves the fixed roles in place', () => {
+  const s = scenarioSchema.parse({ ...base, roles: [{ name: 'mods', fill: true, moderator: true }, { name: 'cams', count: 2, webcam: true }], load: { mode: 'fixed', usersPerMeeting: 10 } });
+  const slots = buildSlots(s);
+  assert.equal(slots.length, 10);
+  assert.equal(slots.filter((x) => x.role.name === 'cams').length, 2);
+  assert.equal(slots.every((x) => x.step === 0), true);
+});
+
+test('Plan validation: one screen per meeting', () => {
+  const s = scenarioSchema.parse({ ...base, roles: [{ name: 'p', count: 2, moderator: true, screenshare: true }, { name: 'z', fill: true }] });
+  assert.equal(validatePlan(s).length, 1);
+});
+
+test('Heartbeats with wrong types are rejected', () => {
+  const hb = { botId: 'b', state: 'joined', sample: sample() };
+  assert.equal(heartbeatSchema.safeParse(hb).success, true);
+  assert.equal(heartbeatSchema.safeParse({ ...hb, joinSeconds: '<img src=x>' }).success, false);
 });
 
 test('Percentile', () => {

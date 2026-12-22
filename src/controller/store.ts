@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -5,7 +6,13 @@ import { scenarioSchema, type Scenario } from '../shared/scenario.js';
 import type { RunRecord } from './runner.js';
 import type { SeriesRecord } from './series.js';
 
-const safeName = (name: string) => name.replace(/[^a-zA-Z0-9._-]/g, '_');
+const legacyName = (name: string) => name.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+/** The hash keeps names apart that only differ in replaced characters, e.g. "Test ä" and "Test ö". */
+function safeName(name: string): string {
+  const safe = legacyName(name);
+  return safe === name ? name : `${safe}-${createHash('sha256').update(name).digest('hex').slice(0, 8)}`;
+}
 
 /** Plain files on one PVC: a single controller replica and few writes need no database. */
 export class Store {
@@ -69,14 +76,26 @@ export class Store {
       const scenario = scenarioSchema.parse(JSON.parse(await readFile(join(dir, f), 'utf8')));
       result.push({ scenario, builtin: false });
     }
-    return result;
+    // A saved scenario replaces the template of the same name, so everybody finds the same one by name.
+    const saved = new Set(result.filter((r) => !r.builtin).map((r) => r.scenario.name));
+    return result.filter((r) => !r.builtin || !saved.has(r.scenario.name));
   }
 
-  saveScenario(s: Scenario): Promise<void> {
-    return this.writeJson(join(this.dataDir, 'scenarios', `${safeName(s.name)}.json`), s);
+  /** Files from before 0.4 have no hash in their name. */
+  private async removeLegacy(name: string): Promise<void> {
+    if (safeName(name) === name) return;
+    const path = join(this.dataDir, 'scenarios', `${legacyName(name)}.json`);
+    const content = await readFile(path, 'utf8').catch(() => undefined);
+    if (content && (JSON.parse(content) as Scenario).name === name) await rm(path, { force: true });
   }
 
-  deleteScenario(name: string): Promise<void> {
-    return rm(join(this.dataDir, 'scenarios', `${safeName(name)}.json`), { force: true });
+  async saveScenario(s: Scenario): Promise<void> {
+    await this.writeJson(join(this.dataDir, 'scenarios', `${safeName(s.name)}.json`), s);
+    await this.removeLegacy(s.name);
+  }
+
+  async deleteScenario(name: string): Promise<void> {
+    await this.removeLegacy(name);
+    await rm(join(this.dataDir, 'scenarios', `${safeName(name)}.json`), { force: true });
   }
 }

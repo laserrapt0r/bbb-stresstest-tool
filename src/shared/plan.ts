@@ -35,17 +35,20 @@ export function validatePlan(s: Scenario): string[] {
   if (s.load.mode === 'steps' && s.load.startUsers > s.load.maxUsers) {
     errors.push(t('plan.startMax'));
   }
+  // BBB has one presenter per meeting, and only the presenter can share the screen.
+  const screens = s.roles.filter((r) => r.screenshare);
+  if (screens.length > 1 || screens.some((r) => r.fill || (r.count ?? 0) > 1)) errors.push(t('plan.oneScreen'));
   return errors;
 }
 
-/** Fixed roles come first so that the presenter is the first moderator in the room. */
+/** Fixed roles come first: the fill role takes the rest. Among them the presenter is the first moderator in the room. */
 export function buildSlots(s: Scenario): Slot[] {
   const steps = usersPerStep(s.load);
   const maxUsers = steps.at(-1) ?? 0;
   const ordered = [...s.roles].sort((a, b) => {
+    if (Boolean(a.fill) !== Boolean(b.fill)) return a.fill ? 1 : -1;
     if (a.screenshare !== b.screenshare) return a.screenshare ? -1 : 1;
-    if (a.moderator !== b.moderator) return a.moderator ? -1 : 1;
-    return Number(a.fill ?? false) - Number(b.fill ?? false);
+    return Number(b.moderator) - Number(a.moderator);
   });
 
   const seats: Role[] = [];

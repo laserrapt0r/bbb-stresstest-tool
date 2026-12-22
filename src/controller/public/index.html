@@ -66,11 +66,12 @@ a.button{padding:7px 12px;border:1px solid var(--line);border-radius:6px;color:v
       <label><span data-t="Jitter P95 max. ms">Jitter P95 max. ms</span><input id="maxJitterMs" type="number"></label>
       <label><span data-t="RTT P95 max. ms">RTT P95 max. ms</span><input id="maxRttMs" type="number"></label>
       <label><span data-t="Freezes pro Minute je Stream max.">Freezes pro Minute je Stream max.</span><input id="maxFreezesPerMinute" type="number" step="0.5"></label>
+      <label><span data-t="Bots ohne Audio/Video max. %">Bots ohne Audio/Video max. %</span><input id="maxNoMediaPct" type="number" step="0.5"></label>
       <label><span data-t="Bot-CPU max. %">Bot-CPU max. %</span><input id="maxBotCpuPct" type="number"></label>
       <label><span data-t="Bot-CPU">Bot-CPU</span><input id="botCpu"></label><label><span data-t="Bot-RAM">Bot-RAM</span><input id="botMemory"></label><label><span data-t="Bot /dev/shm">Bot /dev/shm</span><input id="botShm"></label>
     </div>
     <label style="margin-top:12px"><span data-t="Prometheus-Regeln (JSON: name, query, max)">Prometheus-Regeln (JSON: name, query, max)</span><textarea id="prometheus"></textarea></label>
-    <label style="margin-top:12px"><span data-t="Parameter für /create (JSON, z. B. {"audioBridge":"bbb-webrtc-sfu"})">Parameter für /create (JSON, z. B. {"audioBridge":"bbb-webrtc-sfu"})</span><textarea id="createParams"></textarea></label>
+    <label style="margin-top:12px"><span data-t="Parameter für /create (JSON, z. B. {&quot;audioBridge&quot;:&quot;bbb-webrtc-sfu&quot;})">Parameter für /create (JSON, z. B. {&quot;audioBridge&quot;:&quot;bbb-webrtc-sfu&quot;})</span><textarea id="createParams"></textarea></label>
     <label style="margin-top:12px"><span data-t="Präsentation als Datei (PDF wird beim Anlegen mitgeschickt)">Präsentation als Datei (PDF wird beim Anlegen mitgeschickt)</span><input id="presentationFile" type="file" accept=".pdf,.pptx,.docx,.odp"></label>
     <label style="margin-top:12px"><span data-t="Oder Präsentation als URL (muss vom BBB-Server erreichbar sein, keine private Adresse)">Oder Präsentation als URL (muss vom BBB-Server erreichbar sein, keine private Adresse)</span><input id="presentationUrl"></label>
   </details>
@@ -115,7 +116,7 @@ const en = {
   'Beitritte pro Sekunde':'Joins per second','Messdauer pro Stufe (s)':'Measuring time per step (s)','Einschwingzeit (s)':'Settling time (s)','Rollen':'Roles','Anzahl':'Count','Rest auffüllen':'Fill the rest','Moderator':'Moderator',
   'Audio':'Audio','Stumm':'Muted','Kamera':'Camera','Screen':'Screen','Rolle hinzufügen':'Add role','Entfernen':'Remove','Rollenname':'Role name','Screensharing':'Screen sharing','keins':'none','nur hören':'listen only','Mikrofon':'Microphone',
   'Grenzwerte, Bot-Ressourcen und Meeting-Parameter':'Limits, bot resources and meeting parameters','Join-Fehler max. %':'Join failures max. %','Join-Dauer P95 max. s':'Join time P95 max. s','Audio-Verlust max. %':'Audio loss max. %','Video-Verlust max. %':'Video loss max. %',
-  'Jitter P95 max. ms':'Jitter P95 max. ms','RTT P95 max. ms':'RTT P95 max. ms','Freezes pro Minute je Stream max.':'Freezes per minute and stream max.','Bot-CPU max. %':'Bot CPU max. %','Bot-CPU':'Bot CPU','Bot-RAM':'Bot RAM','Bot /dev/shm':'Bot /dev/shm',
+  'Jitter P95 max. ms':'Jitter P95 max. ms','RTT P95 max. ms':'RTT P95 max. ms','Freezes pro Minute je Stream max.':'Freezes per minute and stream max.','Bots ohne Audio/Video max. %':'Bots without audio/video max. %','Bot-CPU max. %':'Bot CPU max. %','Bot-CPU':'Bot CPU','Bot-RAM':'Bot RAM','Bot /dev/shm':'Bot /dev/shm',
   'Prometheus-Regeln (JSON: name, query, max)':'Prometheus rules (JSON: name, query, max)','Parameter für /create (JSON, z. B. {"audioBridge":"bbb-webrtc-sfu"})':'Parameters for /create (JSON, e.g. {"audioBridge":"bbb-webrtc-sfu"})',
   'Präsentation als Datei (PDF wird beim Anlegen mitgeschickt)':'Presentation as a file (sent along when creating the meeting)','Oder Präsentation als URL (muss vom BBB-Server erreichbar sein, keine private Adresse)':'Or presentation as URL (must be reachable by the BBB server, no private address)',
   'Prüfen':'Check','Test starten':'Start test','Szenario speichern':'Save scenario','Aktueller Lauf':'Current run','Ergebnisse':'Results','Kein aktiver Lauf':'No active run','Noch keine Läufe':'No runs yet','CSV herunterladen':'Download CSV','Not-Stopp':'Emergency stop',
@@ -152,7 +153,7 @@ let presets = [];
 let loadedFile = null;
 const selected = new Set(), openRuns = new Set();
 let lastRuns = '', lastSeries = '';
-const sloKeys = ['maxJoinFailurePct','maxJoinP95Seconds','maxAudioLossPct','maxVideoLossPct','maxJitterMs','maxRttMs','maxFreezesPerMinute','maxBotCpuPct'];
+const sloKeys = ['maxJoinFailurePct','maxJoinP95Seconds','maxAudioLossPct','maxVideoLossPct','maxJitterMs','maxRttMs','maxFreezesPerMinute','maxNoMediaPct','maxBotCpuPct'];
 const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 const headers_ = () => ({ authorization: 'Bearer ' + token });
@@ -289,7 +290,7 @@ const headers = ['Nutzer/Sitzung','Ergebnis','Join-Fehler %','Join P95 s','Audio
 function stepsTable(run) {
   if (!run.steps.length) return '';
   return `<table><thead><tr>${headers.map((h) => `<th>${esc(T(h))}</th>`).join('')}</tr></thead><tbody>` +
-  run.steps.map((s) => `<tr><td>${s.usersPerMeeting}</td><td class="${s.verdict}">${esc(T(verdicts[s.verdict]))}</td><td>${s.joinFailurePct}</td><td>${s.joinP95Seconds ?? '–'}</td><td>${s.audioLossPct}</td><td>${s.videoLossPct}</td><td>${s.jitterP95Ms?.toFixed?.(1) ?? '–'}</td><td>${s.rttP95Ms?.toFixed?.(1) ?? '–'}</td><td>${s.freezesPerMinute}</td><td>${s.botCpuP95Pct ?? '–'}</td><td>${s.meetingInfo.reduce((t,m)=>t+m.participantCount,0)}/${s.meetingInfo.reduce((t,m)=>t+m.videoCount,0)}</td><td>${esc(Object.entries(s.mediaPaths).map(([p,n])=>p+': '+n).join(', '))}</td><td>${esc(s.reasons.join('; '))}</td></tr>`).join('') + '</tbody></table>';
+  run.steps.map((s) => `<tr><td>${esc(s.usersPerMeeting)}</td><td class="${s.verdict}">${esc(T(verdicts[s.verdict]))}</td><td>${esc(s.joinFailurePct)}</td><td>${esc(s.joinP95Seconds ?? '–')}</td><td>${esc(s.audioLossPct)}</td><td>${esc(s.videoLossPct)}</td><td>${s.jitterP95Ms?.toFixed?.(1) ?? '–'}</td><td>${s.rttP95Ms?.toFixed?.(1) ?? '–'}</td><td>${esc(s.freezesPerMinute)}</td><td>${esc(s.botCpuP95Pct ?? '–')}</td><td>${s.meetingInfo.reduce((t,m)=>t+m.participantCount,0)}/${s.meetingInfo.reduce((t,m)=>t+m.videoCount,0)}</td><td>${esc(Object.entries(s.mediaPaths).map(([p,n])=>p+': '+n).join(', '))}</td><td>${esc(s.reasons.join('; '))}</td></tr>`).join('') + '</tbody></table>';
 }
 async function refresh() {
   const runs = await api('/api/runs').catch(() => null); if (!runs) return;

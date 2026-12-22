@@ -56,5 +56,10 @@ export type Target = z.infer<typeof targetSchema>;
 export type KubernetesBackendConfig = Extract<Config['backend'], { type: 'kubernetes' }>;
 
 export function loadConfig(path = process.env.CONFIG_FILE ?? '/etc/bbb-stress/config.yaml'): Config {
-  return configSchema.parse(parse(readFileSync(path, 'utf8')));
+  const config = parse(readFileSync(path, 'utf8')) as Record<string, unknown> & { backend?: { type?: string } };
+  // The chart knows image, node pool and pull secrets. A config file of your own only has to override them.
+  const defaults = JSON.parse(process.env.CONFIG_DEFAULTS ?? '{}') as { backend?: { type?: string } };
+  const sameBackend = !config.backend?.type || config.backend.type === defaults.backend?.type;
+  const backend = sameBackend ? { ...defaults.backend, ...config.backend } : config.backend;
+  return configSchema.parse({ ...defaults, ...config, backend });
 }

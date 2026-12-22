@@ -51,6 +51,7 @@ interface LiveBot {
   slot: Slot | undefined;
   state: BotState;
   error?: string;
+  generatorFault?: boolean;
   joinSeconds?: number;
   activated: boolean;
   delivered: boolean;
@@ -136,13 +137,22 @@ export class Run {
   private log(text: string): void {
     this.record.log.push({ at: new Date().toISOString(), text });
     console.log(`[${this.id}] ${text}`);
+    void this.save();
+  }
+
+  private pruneRecent(): void {
+    const since = Date.now() - LIVE_WINDOW_MS;
+    const keep = this.recent.findIndex((entry) => entry.at >= since);
+    if (keep !== 0) this.recent = keep < 0 ? [] : this.recent.slice(keep);
+  }
+
+  private async save(): Promise<void> {
     // A full disk must not end a measurement that is still running.
-    this.persist(this.record).catch((err) => console.error(t('run.notSaved', { error: String(err) })));
+    await this.persist(this.record).catch((err) => console.error(t('run.notSaved', { error: String(err) })));
   }
 
   private liveQuality(): StepResult | undefined {
-    const since = Date.now() - LIVE_WINDOW_MS;
-    this.recent = this.recent.filter((entry) => entry.at >= since);
+    this.pruneRecent();
     if (this.recent.length === 0) return undefined;
     const bots = [...this.bots.values()];
     return evaluateStep(
@@ -221,12 +231,14 @@ export class Run {
     bot.lastSeen = Date.now();
     bot.state = hb.state;
     if (hb.error) bot.error = hb.error;
+    bot.generatorFault = hb.generatorFault ?? false; // also clears the mark of a bot that was only silent for a while
     if (hb.joinSeconds !== undefined) bot.joinSeconds = hb.joinSeconds;
     if (hb.missingSelectors?.length) {
       this.record.missingSelectors = [...new Set([...(this.record.missingSelectors ?? []), ...hb.missingSelectors])];
     }
     if (hb.sample && bot.state === 'joined') {
       this.recent.push({ at: Date.now(), botId: bot.botId, sample: hb.sample });
+      this.pruneRecent(); // here as well: nobody may be asking for the status
       if (this.collecting) this.samples.push({ botId: bot.botId, sample: hb.sample });
     }
 
@@ -295,19 +307,30 @@ export class Run {
     const pending = [...this.bots.values()]
       .filter((b) => b.slot?.step === step)
       .sort((a, b) => (a.slot?.seat ?? 0) - (b.slot?.seat ?? 0));
-    const gapMs = 1000 / load.joinPerSecond;
-    for (const bot of pending) {
-      this.checkAbort();
-      bot.activated = true;
-      await sleep(gapMs);
-    }
+    const activate = async (bots: LiveBot[]) => {
+      for (const bot of bots) {
+        this.checkAbort();
+        bot.activated = true;
+        await sleep(1000 / load.joinPerSecond);
+      }
+    };
+    // BBB makes the first moderator the presenter, and only the presenter can share the screen.
+    // With other moderators around, the sharing bots therefore have to be in the room first.
+    const presenters = pending.filter((b) => b.slot?.role.screenshare);
+    await activate(presenters);
+    if (this.slots.some((s) => s.role.moderator && !s.role.screenshare)) await this.waitUntilJoined(presenters);
+    await activate(pending.filter((b) => !b.slot?.role.screenshare));
   }
 
   private async waitForJoins(step: number): Promise<void> {
+    await this.waitUntilJoined(this.activeBots(step));
+  }
+
+  private async waitUntilJoined(bots: LiveBot[]): Promise<void> {
     const deadline = Date.now() + JOIN_TIMEOUT_MS;
     for (;;) {
       this.markSilentBots();
-      const open = this.activeBots(step).filter((b) => b.state === 'idle' || b.state === 'joining');
+      const open = bots.filter((b) => b.state === 'idle' || b.state === 'joining');
       if (open.length === 0) return;
       if (Date.now() > deadline) {
         for (const bot of open) {
@@ -324,6 +347,8 @@ export class Run {
     const limit = Date.now() - BOT_SILENCE_MS;
     for (const bot of this.bots.values()) {
       if (bot.lastSeen < limit && bot.state !== 'lost' && bot.state !== 'stopped') {
+        // Failed bots keep their state: they no longer matter and their error is known.
+        if (bot.state !== 'failed') bot.generatorFault = true;
         bot.state = 'lost';
         bot.error ??= t('run.botSilent');
       }
@@ -353,8 +378,18 @@ export class Run {
   private async meetingInfos(): Promise<MeetingInfo[]> {
     const infos: MeetingInfo[] = [];
     for (let m = 0; m < this.record.scenario.meetings; m++) {
-      const info = await this.bbb.getMeetingInfo(this.meetingId(m)).catch(() => undefined);
-      if (info) infos.push(info);
+      // Several attempts: the check matters most when the server is under load.
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const info = await this.bbb.getMeetingInfo(this.meetingId(m));
+          if (!info) throw new Error(t('run.meetingUnknown'));
+          infos.push(info);
+          break;
+        } catch (err) {
+          if (attempt === 3) this.log(t('run.meetingInfoFailed', { number: m + 1, error: describeError(err) }));
+          else await sleep(2000);
+        }
+      }
     }
     return infos;
   }
@@ -381,12 +416,15 @@ export class Run {
     const meetingInfo = await this.meetingInfos();
     const seats = this.slots.filter((s) => s.step <= step);
     const serverMetrics = await this.prometheusValues();
+    const sends = (s: Slot) => s.role.webcam || s.role.screenshare || (s.role.audio === 'microphone' && !s.role.muted);
+    const joined = active.filter((b) => b.state === 'joined');
     const result = evaluateStep(
       {
         expectedBots: users * meetings,
         failedBots: active.filter((b) => b.state === 'failed').length + (users * meetings - active.length),
         lostBots: active.filter((b) => b.state === 'lost').length,
-        joinSeconds: active.flatMap((b) => (b.joinSeconds !== undefined ? [b.joinSeconds] : [])),
+        // Only the bots of this step: the many earlier ones would hide slow joins under the new load.
+        joinSeconds: active.filter((b) => b.slot?.step === step).flatMap((b) => (b.joinSeconds !== undefined ? [b.joinSeconds] : [])),
         samples: this.samples,
         windowSeconds: load.holdSeconds,
         prometheus: serverMetrics,
@@ -396,6 +434,11 @@ export class Run {
           // Everybody but the sender sees a stream, so one sender needs a second seat.
           video: seats.length > 1 && seats.some((s) => s.role.webcam || s.role.screenshare),
         },
+        receivers: joined.map((b) => ({ botId: b.botId, ...expectedMedia(b.slot!, seats, this.record.scenario) })),
+        senders: joined.filter((b) => sends(b.slot!)).map((b) => b.botId),
+        missingSenders: active.filter((b) => b.state !== 'joined' && sends(b.slot!)).map((b) => b.slot!.role.name),
+        generatorFaults: active.filter((b) => b.generatorFault).length,
+        bbbNoAnswer: meetings - meetingInfo.length,
         ...(meetingInfo.length === meetings
           ? {
               bbb: {
@@ -409,6 +452,7 @@ export class Run {
       },
       slo,
     );
+    if (this.samples.length && result.botCpuP95Pct === null) this.log(t('run.noCpuData'));
     return {
       ...result,
       ...(serverMetrics.length ? { serverMetrics } : {}),
@@ -447,7 +491,7 @@ export class Run {
       for (const [step, users] of usersPerStep(scenario.load).entries()) {
         const record = await this.runStep(step, users);
         this.record.steps.push(record);
-        await this.persist(this.record);
+        await this.save();
         const verdict = `${record.verdict}${record.reasons.length ? ` (${record.reasons.join('; ')})` : ''}`;
         this.log(t('run.stepResult', { step: step + 1, verdict }));
         if (record.verdict === 'invalid') {
@@ -483,7 +527,7 @@ export class Run {
     if (this.opts.selfTest) this.record.selfTest = this.opts.selfTest(this.record);
     this.record.phase = 'finished';
     this.log(t('run.finished', { outcome }));
-    await this.persist(this.record);
+    await this.save();
   }
 
   private async teardown(): Promise<void> {
@@ -499,6 +543,16 @@ export class Run {
 }
 
 class AbortError extends Error {}
+
+/** What somebody else in the same meeting sends to this seat. */
+export function expectedMedia(own: Slot, seats: Slot[], scenario: Scenario): { audio: boolean; video: boolean } {
+  const others = seats.filter((s) => s.meeting === own.meeting && s.id !== own.id);
+  const seesCameras = own.role.moderator || scenario.meeting.createParams.webcamsOnlyForModerator !== 'true';
+  return {
+    audio: own.role.audio !== 'none' && others.some((s) => s.role.audio === 'microphone' && !s.role.muted),
+    video: others.some((s) => s.role.screenshare || (s.role.webcam && seesCameras)),
+  };
+}
 
 function withoutFileContent(scenario: Scenario): Scenario {
   const file = scenario.meeting.presentationFile;

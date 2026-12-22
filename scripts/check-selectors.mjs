@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Compares the selectors and join parameters of the bots with BBB's own Playwright tests.
 // Without arguments it checks the newest stable release of each line from 3.0 on.
-// Usage: node scripts/check-selectors.mjs [v3.0.40 v4.0.1 ...]
+// Usage: node scripts/check-selectors.mjs [v3.0.44 v4.0.8 ...]
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 

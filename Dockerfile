@@ -21,7 +21,7 @@ USER 1001:1001
 ENV NODE_ENV=production
 CMD ["node", "dist/controller/main.js"]
 
-FROM mcr.microsoft.com/playwright:v1.64.1-noble AS bot
+FROM mcr.microsoft.com/playwright:v1.66.1-noble AS bot
 WORKDIR /app
 COPY --from=build /src/dist ./dist
 COPY --from=build /src/node_modules ./node_modules
