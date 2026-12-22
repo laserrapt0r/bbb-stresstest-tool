@@ -106,10 +106,12 @@ export class Series {
       try {
         const test = await this.starter.selfTest(target, this.id);
         this.current = test;
+        if (this.stopRequested) test.stop(); // came in while the test was starting
         this.record.selfTestRunIds.push(test.id);
         this.save();
         const passed = await test.done;
         this.current = undefined;
+        if (this.stopRequested) return false;
         if (!passed) {
           this.finish('error', t('series.selfTestFailed', { target }));
           return false;
@@ -140,6 +142,7 @@ export class Series {
       try {
         const run = await this.starter.start(scenario, this.id);
         this.current = run;
+        if (this.stopRequested) run.stop(); // came in while the run was starting
         this.record.runIds.push(run.id);
         this.save();
         outcome = await run.done;

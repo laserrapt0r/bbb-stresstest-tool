@@ -68,6 +68,7 @@ a.button{padding:7px 12px;border:1px solid var(--line);border-radius:6px;color:v
       <label><span data-t="Freezes pro Minute je Stream max.">Freezes pro Minute je Stream max.</span><input id="maxFreezesPerMinute" type="number" step="0.5"></label>
       <label><span data-t="Bots ohne Audio/Video max. %">Bots ohne Audio/Video max. %</span><input id="maxNoMediaPct" type="number" step="0.5"></label>
       <label><span data-t="Bot-CPU max. %">Bot-CPU max. %</span><input id="maxBotCpuPct" type="number"></label>
+      <label><span data-t="Bot-Drosselung max. %">Bot-Drosselung max. %</span><input id="maxBotThrottledPct" type="number"></label>
       <label><span data-t="Bot-CPU">Bot-CPU</span><input id="botCpu"></label><label><span data-t="Bot-RAM">Bot-RAM</span><input id="botMemory"></label><label><span data-t="Bot /dev/shm">Bot /dev/shm</span><input id="botShm"></label>
     </div>
     <label style="margin-top:12px"><span data-t="Prometheus-Regeln (JSON: name, query, max)">Prometheus-Regeln (JSON: name, query, max)</span><textarea id="prometheus"></textarea></label>
@@ -116,7 +117,7 @@ const en = {
   'Beitritte pro Sekunde':'Joins per second','Messdauer pro Stufe (s)':'Measuring time per step (s)','Einschwingzeit (s)':'Settling time (s)','Rollen':'Roles','Anzahl':'Count','Rest auffüllen':'Fill the rest','Moderator':'Moderator',
   'Audio':'Audio','Stumm':'Muted','Kamera':'Camera','Screen':'Screen','Rolle hinzufügen':'Add role','Entfernen':'Remove','Rollenname':'Role name','Screensharing':'Screen sharing','keins':'none','nur hören':'listen only','Mikrofon':'Microphone',
   'Grenzwerte, Bot-Ressourcen und Meeting-Parameter':'Limits, bot resources and meeting parameters','Join-Fehler max. %':'Join failures max. %','Join-Dauer P95 max. s':'Join time P95 max. s','Audio-Verlust max. %':'Audio loss max. %','Video-Verlust max. %':'Video loss max. %',
-  'Jitter P95 max. ms':'Jitter P95 max. ms','RTT P95 max. ms':'RTT P95 max. ms','Freezes pro Minute je Stream max.':'Freezes per minute and stream max.','Bots ohne Audio/Video max. %':'Bots without audio/video max. %','Bot-CPU max. %':'Bot CPU max. %','Bot-CPU':'Bot CPU','Bot-RAM':'Bot RAM','Bot /dev/shm':'Bot /dev/shm',
+  'Jitter P95 max. ms':'Jitter P95 max. ms','RTT P95 max. ms':'RTT P95 max. ms','Freezes pro Minute je Stream max.':'Freezes per minute and stream max.','Bots ohne Audio/Video max. %':'Bots without audio/video max. %','Bot-CPU max. %':'Bot CPU max. %','Bot-Drosselung max. %':'Bot throttling max. %','Bot-CPU':'Bot CPU','Bot-RAM':'Bot RAM','Bot /dev/shm':'Bot /dev/shm',
   'Prometheus-Regeln (JSON: name, query, max)':'Prometheus rules (JSON: name, query, max)','Parameter für /create (JSON, z. B. {"audioBridge":"bbb-webrtc-sfu"})':'Parameters for /create (JSON, e.g. {"audioBridge":"bbb-webrtc-sfu"})',
   'Präsentation als Datei (PDF wird beim Anlegen mitgeschickt)':'Presentation as a file (sent along when creating the meeting)','Oder Präsentation als URL (muss vom BBB-Server erreichbar sein, keine private Adresse)':'Or presentation as URL (must be reachable by the BBB server, no private address)',
   'Prüfen':'Check','Test starten':'Start test','Szenario speichern':'Save scenario','Aktueller Lauf':'Current run','Ergebnisse':'Results','Kein aktiver Lauf':'No active run','Noch keine Läufe':'No runs yet','CSV herunterladen':'Download CSV','Not-Stopp':'Emergency stop',
@@ -150,10 +151,10 @@ async function reloadPresets(name) {
 }
 function setLang(next) { lang = next; store.set('lang', lang); applyLang(); renderPresets(); renderSeriesList(); lastRuns = ''; refresh(); if (!$('compareCard').classList.contains('hidden')) compareSelected(); }
 let presets = [];
-let loadedFile = null;
+let loadedFile = null, loaded = null;
 const selected = new Set(), openRuns = new Set();
 let lastRuns = '', lastSeries = '';
-const sloKeys = ['maxJoinFailurePct','maxJoinP95Seconds','maxAudioLossPct','maxVideoLossPct','maxJitterMs','maxRttMs','maxFreezesPerMinute','maxNoMediaPct','maxBotCpuPct'];
+const sloKeys = ['maxJoinFailurePct','maxJoinP95Seconds','maxAudioLossPct','maxVideoLossPct','maxJitterMs','maxRttMs','maxFreezesPerMinute','maxNoMediaPct','maxBotCpuPct','maxBotThrottledPct'];
 const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 const headers_ = () => ({ authorization: 'Bearer ' + token });
@@ -197,6 +198,7 @@ function toggleMode() {
   document.querySelectorAll('.fixedOnly').forEach((e) => e.classList.toggle('hidden', !fixed));
 }
 function fill(s) {
+  loaded = { scenario: s, shownName: presetName(s) };
   $('name').value = presetName(s); $('meetings').value = s.meetings; $('mode').value = s.load.mode;
   if ([...$('target').options].some((o) => o.value === s.target)) $('target').value = s.target;
   for (const k of ['startUsers','stepUsers','maxUsers','usersPerMeeting','joinPerSecond','holdSeconds','settleSeconds']) $(k).value = s.load[k] ?? '';
@@ -232,7 +234,10 @@ async function collect() {
   slo.prometheus = JSON.parse($('prometheus').value || '[]');
   const presentationUrl = $('presentationUrl').value.trim();
   const file = await presentationFile();
-  return { name: $('name').value, target: $('target').value, meetings: +$('meetings').value, roles, load, slo,
+  // Fields without an input survive the round trip. The names of a template stay together if nobody renamed it.
+  const { name, nameEn, description, descriptionEn } = loaded?.scenario ?? {};
+  const texts = loaded && $('name').value === loaded.shownName ? { name, nameEn, description, descriptionEn } : { name: $('name').value, description };
+  return { ...texts, target: $('target').value, meetings: +$('meetings').value, roles, load, slo,
     bot: { cpu: $('botCpu').value, memory: $('botMemory').value, shmSize: $('botShm').value },
     meeting: { createParams: JSON.parse($('createParams').value || '{}'), ...(presentationUrl ? { presentationUrl } : {}), ...(file ? { presentationFile: file } : {}) } };
 }
@@ -245,7 +250,7 @@ const preflight = () => act(async () => {
 });
 const startRun = () => act(async () => { const r = await api(`/api/runs${$('runSelfTest').checked ? '?selfTest=true' : ''}`, { method: 'POST', body: JSON.stringify(await collect()) }); refresh(); return T('Gestartet') + ': ' + (r.id ?? r.seriesId); });
 const selfTest = () => act(async () => { const r = await api('/api/selftest', { method: 'POST', body: JSON.stringify({ target: $('target').value }) }); refresh(); return T('Selbsttest') + ': ' + r.id; });
-const saveScenario = () => act(async () => { await api('/api/scenarios', { method: 'PUT', body: JSON.stringify(await collect()) }); await reloadPresets($('name').value); return T('Gespeichert'); });
+const saveScenario = () => act(async () => { const s = await collect(); await api('/api/scenarios', { method: 'PUT', body: JSON.stringify(s) }); await reloadPresets(s.name); return T('Gespeichert'); });
 const deleteScenario = () => act(async () => {
   const p = presets[$('preset').value];
   if (!p || p.builtin || !confirm(T('Vorlage wirklich löschen?'))) return '';
@@ -295,16 +300,19 @@ function stepsTable(run) {
 async function refresh() {
   const runs = await api('/api/runs').catch(() => null); if (!runs) return;
   const seriesAll = await api('/api/series').catch(() => []);
-  const running = runs.find((r) => r.phase !== 'finished');
-  if (running) {
+  const active = runs.filter((r) => r.phase !== 'finished');
+  const boxes = await Promise.all(active.map(async (running) => {
     const l = running.live || {};
-    $('live').className = '';
-    $('live').innerHTML = `<div class="row"><strong>${esc(running.kind === 'selftest' ? T('Selbsttest') : running.scenario.name)}</strong><button class="danger" onclick="stopRun('${esc(running.id)}')">${esc(T('Not-Stopp'))}</button></div>
+    const box = document.createElement('div');
+    box.innerHTML = `<div class="row"><strong>${esc(running.kind === 'selftest' ? T('Selbsttest') : running.scenario.name)}</strong><button class="danger" onclick="stopRun('${esc(running.id)}')">${esc(T('Not-Stopp'))}</button></div>
       <p>${esc(T('Phase'))}: ${esc(running.phase)}${l.stepPhase ? ' · ' + esc(l.stepPhase) : ''}${l.usersPerMeeting ? ` · ${l.usersPerMeeting} ${esc(T('Nutzer/Sitzung'))}` : ''}${l.stepCount ? ` · ${esc(T('Stufe'))} ${(l.currentStep ?? -1) + 1}/${l.stepCount}` : ''}</p>
       <p>Bots: ${l.registered ?? 0}/${l.expected ?? '?'} ${esc(T('angemeldet'))} · ${esc(Object.entries(l.byState || {}).map(([k,v]) => k + ': ' + v).join(', '))}</p><div class="scroll">${stepsTable(running)}</div>`;
     const detail = await api(`/api/runs/${running.id}`).catch(() => null);
-    if (detail?.log?.length) { const pre = document.createElement('pre'); pre.className = 'log'; pre.textContent = logText(detail.log.slice(-8)); $('live').append(pre); }
-  } else { $('live').className = 'muted'; $('live').textContent = T('Kein aktiver Lauf'); }
+    if (detail?.log?.length) { const pre = document.createElement('pre'); pre.className = 'log'; pre.textContent = logText(detail.log.slice(-8)); box.append(pre); }
+    return box;
+  }));
+  $('live').className = boxes.length ? '' : 'muted';
+  if (boxes.length) $('live').replaceChildren(...boxes); else $('live').textContent = T('Kein aktiver Lauf');
   renderSeriesRuns(seriesAll);
   const finished = runs.filter((r) => r.phase === 'finished');
   // Rebuilding on every poll would close open runs and clear the selection.

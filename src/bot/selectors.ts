@@ -5,6 +5,7 @@
 export const ui = {
   ready: 'section#ActionsBar',
   audioModal: 'div[data-test="audioModal"], div[data-testid="audioModal"]',
+  joinAudio: 'button[data-test="joinAudio"]',
   listenOnlyButton: 'button[data-test="listenOnlyBtn"]',
   microphoneButton: 'button[data-test="microphoneBtn"]',
   audioJoined: 'button[data-test="audioDropdownMenu"]',

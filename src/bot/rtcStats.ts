@@ -11,10 +11,24 @@ export const trackPeerConnections = `(() => {
   window.RTCPeerConnection = class extends Native {
     constructor(...args) { super(...args); this.__stressId = next++; window.__stressPcs.push(this); }
   };
+  // BBB pages the cameras by voice activity. A camera coming back to the page has a gap that WebRTC
+  // counts as a freeze. So remember when each track last appeared in or vanished from a video element.
+  const shown = (window.__stressShown = new Map());
+  setInterval(() => {
+    const visible = new Set();
+    for (const video of document.querySelectorAll('video')) {
+      for (const track of video.srcObject?.getVideoTracks?.() ?? []) visible.add(track.id);
+    }
+    for (const id of new Set([...visible, ...shown.keys()])) {
+      if (shown.get(id)?.visible !== visible.has(id)) shown.set(id, { visible: visible.has(id), changed: performance.now() });
+    }
+  }, 500);
 })();`;
 
 interface RawTotals {
-  streams: Record<string, { kind: string; packets: number; lost: number; frames: number; freezes: number }>;
+  streams: Record<string, { kind: string; packets: number; lost: number; frames: number; freezes: number; visible?: boolean; changed?: number }>;
+  /** Clock of the page, for the time of the visibility changes. */
+  now?: number;
   jitterMs?: number;
   rttMs?: number;
   mediaPath?: string;
@@ -26,7 +40,8 @@ const readStats = (): Promise<RawTotals> =>
     const pcs = ((window as unknown as { __stressPcs?: RTCPeerConnection[] }).__stressPcs ?? []).filter(
       (pc) => pc.connectionState !== 'closed',
     );
-    const totals: RawTotals = { streams: {}, connected: 0 };
+    const totals: RawTotals = { streams: {}, connected: 0, now: performance.now() };
+    const shown = (window as unknown as { __stressShown?: Map<string, { visible: boolean; changed: number }> }).__stressShown;
     const jitters: number[] = [];
     const rtts: number[] = [];
     const paths: string[] = [];
@@ -47,6 +62,7 @@ const readStats = (): Promise<RawTotals> =>
               lost: entry.packetsLost ?? 0,
               frames: entry.framesDecoded ?? 0,
               freezes: entry.freezeCount ?? 0,
+              ...shown?.get(entry.trackIdentifier),
             };
             if (entry.kind === 'audio' && entry.jitter !== undefined) jitters.push(entry.jitter * 1000);
           }
@@ -95,6 +111,7 @@ const EMPTY: RawTotals = { streams: {}, connected: 0 };
 
 export class StatsCollector {
   private previous: RawTotals['streams'] = {};
+  private previousNow = 0;
   private previousCpu?: CgroupCpu;
 
   async sample(page: Page): Promise<BotSample> {
@@ -113,6 +130,7 @@ export class StatsCollector {
       framesDecoded: 0,
       freezes: 0,
       videoStreams: 0,
+      steadyStreams: 0,
       connected: raw.connected,
       ...(raw.jitterMs !== undefined ? { jitterMs: raw.jitterMs } : {}),
       ...(raw.rttMs !== undefined ? { rttMs: raw.rttMs } : {}),
@@ -131,10 +149,18 @@ export class StatsCollector {
         sample.videoPackets += packets;
         sample.videoLost += lost;
         sample.framesDecoded += Math.max(0, now.frames - before.frames);
-        sample.freezes += Math.max(0, now.freezes - before.freezes);
+        // Tracks that never showed up in a video element count as usual, a freeze must not get lost.
+        const steady = now.visible === undefined || (now.visible && (now.changed ?? 0) < this.previousNow);
+        if (steady) {
+          sample.steadyStreams = (sample.steadyStreams ?? 0) + 1;
+          sample.freezes += Math.max(0, now.freezes - before.freezes);
+        }
       }
     }
-    if (answer) this.previous = raw.streams;
+    if (answer) {
+      this.previous = raw.streams;
+      this.previousNow = raw.now ?? 0;
+    }
 
     const cpu = await readCgroupCpu();
     if (cpu && this.previousCpu) {

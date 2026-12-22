@@ -38,6 +38,10 @@ test('Self-test: missing media fails', () => {
   assert.equal(statusOf(run({ steps: [step({ framesDecoded: 0 })] }), 'video'), 'fail');
 });
 
+test('Self-test: one deaf bot out of two fails', () => {
+  assert.equal(statusOf(run({ steps: [step({ noMediaPct: 50 })] }), 'media'), 'fail');
+});
+
 test('Self-test: a direct path fails where only relay is possible', () => {
   const direct = run({ steps: [step({ mediaPaths: { 'host/udp': 2 } })] });
   assert.equal(statusOf(direct, 'mediaPath', true), 'fail');

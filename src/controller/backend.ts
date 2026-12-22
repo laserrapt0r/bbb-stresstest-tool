@@ -123,6 +123,7 @@ export class KubernetesBackend implements BotBackend {
     return undiciFetch(`${this.api}${path}`, {
       method,
       dispatcher: this.dispatcher,
+      signal: AbortSignal.timeout(30_000),
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });

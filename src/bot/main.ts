@@ -95,6 +95,7 @@ class Bot {
   private async join(a: Assignment): Promise<void> {
     this.state = 'joining';
     const started = Date.now();
+    let browserReady = false;
     try {
       this.browser = await chromium.launch({
         headless: true,
@@ -111,6 +112,7 @@ class Bot {
       // Usually out of memory: the renderer or the whole browser is gone.
       this.page.on('crash', () => this.broken('Page crashed'));
       this.browser.on('disconnected', () => this.broken('Browser crashed'));
+      browserReady = true;
       this.missingSelectors = await joinMeeting(this.page, a.joinUrl, a.role, { probe: a.probe });
       this.joinSeconds = (Date.now() - started) / 1000;
       if (this.generatorFault) return;
@@ -122,6 +124,8 @@ class Bot {
       }
     } catch (err) {
       if (this.generatorFault) return;
+      // Without a browser BBB was never involved.
+      this.generatorFault = !browserReady;
       this.state = 'failed';
       this.error = describe(err);
       console.error(`Join failed: ${this.error}`);

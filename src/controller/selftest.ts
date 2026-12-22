@@ -55,6 +55,9 @@ export function evaluateSelfTest(run: RunRecord, expectRelay: boolean): SelfTest
   add('audio', step.audioPackets > 0 ? 'ok' : 'fail', String(step.audioPackets));
   add('video', step.framesDecoded > 0 ? 'ok' : 'fail', String(step.framesDecoded));
 
+  const silent = step.noMediaPct ?? 0;
+  add('media', silent > 0 ? 'fail' : 'ok', silent > 0 ? `${silent} %` : undefined);
+
   const info = step.meetingInfo[0];
   const countsOk = info?.participantCount === 2 && info.videoCount === 1;
   add('bbb', countsOk ? 'ok' : 'fail', info ? `${info.participantCount}/${info.videoCount}` : undefined);

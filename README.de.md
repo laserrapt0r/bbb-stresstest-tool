@@ -315,9 +315,9 @@ Alle Pods laufen nach dem Profil `restricted` mit `readOnlyRootFilesystem`. Chro
 ### Empfehlungen für aussagekräftige Messungen
 
 - **Eigene Nodes:** Mit `bots.nodeSelector` und `bots.tolerations` einen Pool reservieren.
-- **Kalibrieren:** Vor großen Läufen ein kleines Szenario je Rolle fahren und `bot.cpu` anpassen. Die
-  Standardwerte 2 vCPU und 3 GiB sind Schätzwerte. Gemessen wurden rund 0,8 vCPU pro Bot bei 6 Nutzern mit
-  5 Kameras in BBB 3 und rund 1 vCPU in BBB 4. Der Wert steigt mit der Zahl der Videos.
+- **Größe planen:** [docs/sizing.de.md](docs/sizing.de.md) enthält Messwerte pro Rolle, Kurven und Hochrechnungen, z. B. für
+  100 Nutzer mit Kamera oder 500 Zuhörer. Für die meisten Tests genügen `bot.cpu: 1500m` und `bot.memory: 1Gi`.
+- **Kalibrieren:** Vor großen Läufen dasselbe Szenario klein fahren und `bot.cpu` anpassen.
 - **Host-Last:** `bot.cpu` als Request und Limit schützt die Messung, das Tool sieht aber nur die CPU des eigenen
   Containers. Eine überbuchte Node erkennt es nicht, deshalb Node-Metriken in Grafana mitbeobachten.
 - **Join-Rate:** Die Rate gering halten, außer wenn gezielt ein Join-Sturm getestet wird. Sonst
@@ -331,7 +331,10 @@ erreichbar sein. `POST /api/runs` liefert das Token zurück.
 
 ## Status
 
-Geprüft gegen echte Server mit BBB 3.0.40 und 4.0.1 mit bis zu 6 Bots, direkt und über einen Forward Proxy
+**Version 0.4** wurde gegen einen echten Server mit BBB 4.0.8 geprüft: Selbsttest, Konferenzen mit 5 und 7 Bots und ein
+abgestürzter Bot, direkt über UDP. Für BBB 3.0.44 sind bisher nur Selektoren und Join-Parameter geprüft.
+
+**Version 0.3** wurde geprüft gegen echte Server mit BBB 3.0.40 und 4.0.1 mit bis zu 6 Bots, direkt und über einen Forward Proxy
 ohne direkten Netzweg. Auch der Selbsttest lief dort, einschließlich eines Ziels mit falschem Secret. PDF-Upload und Blättern wurden nur auf 4.0.1 geprüft.
 
 Noch nicht geprüft:
@@ -357,6 +360,7 @@ dev/e2e-series.sh "$PWD/dev/e2e-config.yaml" dev/e2e-scenario.json   # Testserie
 dev/screenshots/run.sh             # Weboberfläche prüfen, docs/screenshots schreiben
 node scripts/check-selectors.mjs   # Selektoren mit den BBB-Tests vergleichen
 dev/proxy-spike/run.sh             # WebRTC durch Forward Proxy
+python3 dev/bot-resources/charts.py   # Kurven und Tabelle des Sizing-Dokuments
 ```
 
 `fake-bbb` prüft Checksummen und nutzt echtes WebRTC, ersetzt aber keinen BBB-Server. Es belegt nur die

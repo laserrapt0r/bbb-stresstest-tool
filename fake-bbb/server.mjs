@@ -39,6 +39,10 @@ async function webcam() {
   q('leaveVideo').hidden = false; report({ video: true });
 }
 report({ joined: true });
+// In a real meeting everybody sees the camera or screen of the others. Here a moving canvas stands in for them.
+const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180;
+setInterval(() => { const c = canvas.getContext('2d'); c.fillStyle = 'hsl(' + (Date.now() / 20) % 360 + ',80%,50%)'; c.fillRect(0, 0, 320, 180); }, 100);
+loop(canvas.captureStream(10));
 navigator.mediaDevices.getUserMedia({ audio: true }).then(async (s) => { await loop(s); q('audioDropdownMenu').hidden = false; q('unmuteMicButton').hidden = false; report({ voice: true }); });
 q('unmuteMicButton').onclick = () => { q('unmuteMicButton').hidden = true; q('muteMicButton').hidden = false; };
 if (${webcam}) webcam();

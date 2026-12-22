@@ -20,6 +20,8 @@ export interface StepInput {
   missingSenders?: string[];
   /** Bots that broke on their own side: browser crash, no more heartbeat. */
   generatorFaults?: number;
+  /** How many of them were senders. They are few, so no share is tolerated. */
+  senderFaults?: number;
   /** Meetings for which the BBB API gave no answer. */
   bbbNoAnswer?: number;
   /** Counts as seen by the BBB API, if available. */
@@ -56,7 +58,7 @@ const round = (v: number) => Math.round(v * 100) / 100;
 
 /** Per stream: a bot receiving 50 videos would otherwise look 50 times worse than one with a single video. */
 function freezesPerStreamMinute({ samples, windowSeconds }: StepInput): number {
-  const streamIntervals = samples.reduce((t, x) => t + x.sample.videoStreams, 0);
+  const streamIntervals = samples.reduce((t, x) => t + (x.sample.steadyStreams ?? x.sample.videoStreams), 0);
   if (streamIntervals === 0 || windowSeconds === 0) return 0;
   const intervalSeconds = windowSeconds / (samples.length / new Set(samples.map((x) => x.botId)).size);
   const freezes = samples.reduce((t, x) => t + x.sample.freezes, 0);
@@ -156,9 +158,10 @@ export function evaluateStep(input: StepInput, slo: Slo): StepResult {
   }
   // A single crashed pod among hundreds is tolerated like a failed join.
   const faults = input.generatorFaults ?? 0;
-  if (faults > (input.expectedBots * slo.maxJoinFailurePct) / 100) invalid.push(t('slo.generatorFaults', { count: faults }));
-  const stalled = new Set(input.samples.filter((x) => x.sample.stalled).map((x) => x.botId)).size;
-  if (stalled > (input.expectedBots * slo.maxJoinFailurePct) / 100) invalid.push(t('slo.stalled', { count: stalled }));
+  const tolerated = (input.expectedBots * slo.maxJoinFailurePct) / 100;
+  if (faults > tolerated || input.senderFaults) invalid.push(t('slo.generatorFaults', { count: faults }));
+  const stalled = new Set(input.samples.filter((x) => x.sample.stalled).map((x) => x.botId));
+  if (stalled.size > tolerated || input.senders?.some((id) => stalled.has(id))) invalid.push(t('slo.stalled', { count: stalled.size }));
   if (input.expectedBots > 0 && reporting === 0) invalid.push(t('slo.noSamples'));
   if (invalid.length) {
     result.verdict = 'invalid';

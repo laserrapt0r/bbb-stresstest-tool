@@ -307,9 +307,9 @@ BBB tests do, and only opens the configured BBB server.
 ### Recommendations for meaningful measurements
 
 - **Dedicated nodes:** Reserve a pool with `bots.nodeSelector` and `bots.tolerations`.
-- **Calibrate:** Before large runs, run a small scenario per role and adjust `bot.cpu`. The defaults of 2 vCPU and
-  3 GiB are estimates. Measured were about 0.8 vCPU per bot with 6 users and 5 cameras in BBB 3 and about 1 vCPU in
-  BBB 4. The value rises with the number of videos.
+- **Plan the size:** [docs/sizing.md](docs/sizing.md) has measurements per role, charts and extrapolations, e.g. for 100 users with
+  camera or 500 listeners. `bot.cpu: 1500m` and `bot.memory: 1Gi` are enough for most tests.
+- **Calibrate:** Before large runs, run the same scenario at a small size and adjust `bot.cpu`.
 - **Host load:** `bot.cpu` as request and limit protects the measurement, but the tool only sees the CPU of its own
   container. It does not detect an overbooked node, so watch the node metrics in Grafana as well.
 - **Join rate:** Keep the rate low unless you test a join storm on purpose. Otherwise join load and steady load mix
@@ -323,7 +323,10 @@ With `backend.type: external`, the controller starts no pods. Bots can then run 
 
 ## Status
 
-Tested against real servers with BBB 3.0.40 and 4.0.1 with up to 6 bots, directly and through a forward proxy
+**Version 0.4** was tested against a real server with BBB 4.0.8: self-test, conferences with 5 and 7 bots and a crashed bot, directly
+over UDP. For BBB 3.0.44, only the selectors and join parameters were checked so far.
+
+**Version 0.3** was tested against real servers with BBB 3.0.40 and 4.0.1 with up to 6 bots, directly and through a forward proxy
 without a direct route. The self-test also ran there, including a target with a wrong secret. PDF upload and slide changes were tested on 4.0.1 only.
 
 Not tested yet:
@@ -348,6 +351,7 @@ dev/e2e-series.sh "$PWD/dev/e2e-config.yaml" dev/e2e-scenario.json   # test seri
 dev/screenshots/run.sh             # check the web UI, write docs/screenshots
 node scripts/check-selectors.mjs   # compare the selectors with BBB's tests
 dev/proxy-spike/run.sh             # WebRTC through a forward proxy
+python3 dev/bot-resources/charts.py   # charts and table of the sizing document
 ```
 
 `fake-bbb` validates checksums and uses real WebRTC, but it does not replace a BBB server. It only proves the

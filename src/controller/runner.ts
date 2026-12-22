@@ -52,6 +52,8 @@ interface LiveBot {
   state: BotState;
   error?: string;
   generatorFault?: boolean;
+  /** Gave up on it. Only a completed join clears this, not the next heartbeat. */
+  timedOut?: boolean;
   joinSeconds?: number;
   activated: boolean;
   delivered: boolean;
@@ -229,8 +231,14 @@ export class Run {
       this.bots.set(hb.botId, bot);
     }
     bot.lastSeen = Date.now();
-    bot.state = hb.state;
-    if (hb.error) bot.error = hb.error;
+    if (hb.state === 'joined') bot.timedOut = false;
+    if (bot.timedOut) {
+      bot.state = 'failed';
+    } else {
+      bot.state = hb.state;
+      if (hb.error) bot.error = hb.error;
+      else delete bot.error; // e.g. the note about a silence that is over
+    }
     bot.generatorFault = hb.generatorFault ?? false; // also clears the mark of a bot that was only silent for a while
     if (hb.joinSeconds !== undefined) bot.joinSeconds = hb.joinSeconds;
     if (hb.missingSelectors?.length) {
@@ -243,7 +251,8 @@ export class Run {
     }
 
     if (!bot.slot || this.record.phase === 'stopping' || this.finished) return { command: 'stop' };
-    if (bot.activated && !bot.delivered) {
+    // Still idle after the delivery means that the answer got lost or the bot restarted.
+    if (bot.activated && !bot.timedOut && (!bot.delivered || hb.state === 'idle')) {
       bot.delivered = true;
       return { command: 'join', assignment: this.assignment(bot.slot), pollMs: 5000 };
     }
@@ -335,6 +344,7 @@ export class Run {
       if (Date.now() > deadline) {
         for (const bot of open) {
           bot.state = 'failed';
+          bot.timedOut = true;
           bot.error = t('run.joinTimeout');
         }
         return;
@@ -366,7 +376,8 @@ export class Run {
         const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
         const body = (await res.json()) as { data?: { result?: { value?: [number, string] }[] } };
         const raw = body.data?.result?.[0]?.value?.[1];
-        if (raw === undefined) this.log(t('run.promNoValue', { name: rule.name }));
+        // NaN and Inf come from divisions by zero. They would pass every limit unnoticed.
+        if (raw === undefined || !Number.isFinite(Number(raw))) this.log(t('run.promNoValue', { name: rule.name }));
         else values.push({ name: rule.name, value: Number(raw), max: rule.max });
       } catch (err) {
         this.log(t('run.promFailed', { name: rule.name, error: String(err) }));
@@ -418,6 +429,7 @@ export class Run {
     const serverMetrics = await this.prometheusValues();
     const sends = (s: Slot) => s.role.webcam || s.role.screenshare || (s.role.audio === 'microphone' && !s.role.muted);
     const joined = active.filter((b) => b.state === 'joined');
+    const receivers = joined.map((b) => ({ botId: b.botId, ...expectedMedia(b.slot!, seats, this.record.scenario) }));
     const result = evaluateStep(
       {
         expectedBots: users * meetings,
@@ -429,15 +441,14 @@ export class Run {
         windowSeconds: load.holdSeconds,
         prometheus: serverMetrics,
         expect: {
-          // Only a speaker guarantees packets: LiveKit stays silent while nobody talks.
-          audio: seats.length > 1 && seats.some((s) => s.role.audio === 'microphone' && !s.role.muted),
-          // Everybody but the sender sees a stream, so one sender needs a second seat.
-          video: seats.length > 1 && seats.some((s) => s.role.webcam || s.role.screenshare),
+          audio: receivers.some((r) => r.audio),
+          video: receivers.some((r) => r.video),
         },
-        receivers: joined.map((b) => ({ botId: b.botId, ...expectedMedia(b.slot!, seats, this.record.scenario) })),
+        receivers,
         senders: joined.filter((b) => sends(b.slot!)).map((b) => b.botId),
         missingSenders: active.filter((b) => b.state !== 'joined' && sends(b.slot!)).map((b) => b.slot!.role.name),
         generatorFaults: active.filter((b) => b.generatorFault).length,
+        senderFaults: active.filter((b) => b.generatorFault && sends(b.slot!)).length,
         bbbNoAnswer: meetings - meetingInfo.length,
         ...(meetingInfo.length === meetings
           ? {
@@ -482,7 +493,7 @@ export class Run {
         token: this.token,
         bots: this.slots.length,
         scenario,
-        maxSeconds: maxRunSeconds(scenario),
+        maxSeconds: Math.ceil(maxRunSeconds(scenario) + this.opts.botStartTimeoutSeconds),
       });
       await this.waitForBots();
       await this.createMeetings();
@@ -549,6 +560,7 @@ export function expectedMedia(own: Slot, seats: Slot[], scenario: Scenario): { a
   const others = seats.filter((s) => s.meeting === own.meeting && s.id !== own.id);
   const seesCameras = own.role.moderator || scenario.meeting.createParams.webcamsOnlyForModerator !== 'true';
   return {
+    // Only a speaker guarantees packets: LiveKit stays silent while nobody talks.
     audio: own.role.audio !== 'none' && others.some((s) => s.role.audio === 'microphone' && !s.role.muted),
     video: others.some((s) => s.role.screenshare || (s.role.webcam && seesCameras)),
   };
@@ -575,5 +587,5 @@ function describeError(err: unknown): string {
 export function maxRunSeconds(s: Scenario): number {
   const steps = usersPerStep(s.load).length;
   const perStep = s.load.holdSeconds + s.load.settleSeconds + JOIN_TIMEOUT_MS / 1000;
-  return steps * perStep + (usersPerStep(s.load).at(-1) ?? 0) * s.meetings / s.load.joinPerSecond + MAX_RUN_EXTRA_SECONDS;
+  return steps * perStep + (usersPerStep(s.load).at(-1) ?? 0) * s.meetings / s.load.joinPerSecond + JOIN_TIMEOUT_MS / 1000 + MAX_RUN_EXTRA_SECONDS;
 }

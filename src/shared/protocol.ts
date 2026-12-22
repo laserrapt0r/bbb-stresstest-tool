@@ -33,6 +33,8 @@ const sampleSchema = z.object({
   freezes: count,
   /** Inbound video streams of this interval. */
   videoStreams: count,
+  /** Those shown without a break during the whole interval. Only they count for freezes. */
+  steadyStreams: count.optional(),
   jitterMs: count.optional(),
   rttMs: count.optional(),
   /** e.g. relay/tcp or host/udp */

@@ -4,16 +4,33 @@ import type { Role } from '../shared/scenario.js';
 import { ui } from './selectors.js';
 
 const MEDIA_TIMEOUT_MS = 90_000;
+const AUDIO_PATIENCE_MS = 4_000;
 
+/**
+ * The join parameters usually connect the audio without any click. Under load the BBB client sometimes
+ * never opens its audio dialog, though, and leaves the user with the "Join audio" button. People click it, so do bots.
+ */
 async function connectAudio(page: Page, role: Role): Promise<void> {
   if (role.audio === 'none') return;
   const joined = page.locator(ui.audioJoined);
-  const modalButton = page.locator(role.audio === 'listen' ? ui.listenOnlyButton : ui.microphoneButton);
-  // The join parameters usually skip the modal; a server config may still show it.
-  await Promise.race([
-    joined.waitFor({ timeout: MEDIA_TIMEOUT_MS }),
-    modalButton.click({ timeout: MEDIA_TIMEOUT_MS }).then(() => joined.waitFor({ timeout: MEDIA_TIMEOUT_MS })),
-  ]);
+  const choice = page.locator(role.audio === 'listen' ? ui.listenOnlyButton : ui.microphoneButton);
+  const deadline = Date.now() + MEDIA_TIMEOUT_MS;
+  let nextClick = 0;
+  let nextOpen = Date.now() + AUDIO_PATIENCE_MS;
+  while (Date.now() < deadline) {
+    if (await joined.isVisible()) return;
+    if (Date.now() > nextClick && (await choice.isVisible())) {
+      await choice.click({ timeout: 3_000 }).catch(() => undefined);
+      nextClick = Date.now() + AUDIO_PATIENCE_MS;
+      nextOpen = Date.now() + 3 * AUDIO_PATIENCE_MS;
+    } else if (Date.now() > nextOpen && (await page.locator(ui.joinAudio).isVisible()) && !(await page.locator(ui.audioModal).isVisible())) {
+      console.log('BBB did not connect the audio by itself, clicking "Join audio"');
+      await page.locator(ui.joinAudio).click({ timeout: 3_000 }).catch(() => undefined);
+      nextOpen = Date.now() + 3 * AUDIO_PATIENCE_MS;
+    }
+    await page.waitForTimeout(200);
+  }
+  throw new Error(`not connected after ${MEDIA_TIMEOUT_MS / 1000} s`);
 }
 
 /** BBB joins microphones muted. Without this step the test understates the audio load. */

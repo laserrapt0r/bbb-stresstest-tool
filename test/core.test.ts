@@ -135,6 +135,11 @@ test('Evaluation: freezes count per video stream', () => {
   assert.equal(r.verdict, 'pass');
 });
 
+test('Evaluation: only streams shown without a break count for freezes', () => {
+  const r = evaluateStep(input({ samples: [{ botId: 'a', sample: sample({ freezes: 1, videoStreams: 5, steadyStreams: 1 }) }] }), slo);
+  assert.equal(r.freezesPerMinute, 1);
+});
+
 test('Evaluation: overloaded bots make even a bad step invalid', () => {
   const r = evaluateStep(input({ samples: [{ botId: 'a', sample: sample({ cpuPct: 99, audioLost: 500 }) }] }), slo);
   assert.equal(r.verdict, 'invalid');
@@ -171,6 +176,9 @@ test('Evaluation: broken bots void the step beyond the tolerated share', () => {
   assert.equal(evaluateStep(input({ expectedBots: 10, lostBots: 1, generatorFaults: 1 }), slo).verdict, 'invalid');
   assert.equal(evaluateStep(input({ expectedBots: 100, lostBots: 1, generatorFaults: 1 }), slo).verdict, 'pass');
   assert.equal(evaluateStep(input({ samples: [{ botId: 'a', sample: sample({ stalled: true }) }] }), slo).verdict, 'invalid');
+  // Below the tolerated share, but the presenter: neither a pass nor a limit of BBB.
+  const crashed = input({ expectedBots: 100, lostBots: 1, generatorFaults: 1, senderFaults: 1, missingSenders: ['presenter'] });
+  assert.equal(evaluateStep(crashed, slo).verdict, 'invalid');
 });
 
 test('Evaluation: BBB counts tolerate the allowed join failures', () => {

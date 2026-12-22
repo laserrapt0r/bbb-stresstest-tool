@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 import { loadConfig } from '../src/controller/config.ts';
-import { expectedMedia } from '../src/controller/runner.ts';
+import { expectedMedia, Run } from '../src/controller/runner.ts';
 import { Store } from '../src/controller/store.ts';
+import { Series, seriesRequestSchema } from '../src/controller/series.ts';
 import { buildSlots } from '../src/shared/plan.ts';
 import { scenarioSchema } from '../src/shared/scenario.ts';
 
@@ -53,4 +54,39 @@ test('Expected media: nobody hears or sees only themselves, viewers may be cut o
   const media = (s: ReturnType<typeof build>) => { const seats = buildSlots(s); return seats.map((seat) => expectedMedia(seat, seats, s)); };
   assert.deepEqual(media(build({})), [{ audio: false, video: true }, { audio: true, video: false }, { audio: true, video: true }]);
   assert.equal(media(build({ webcamsOnlyForModerator: 'true' }))[2]?.video, false);
+});
+
+test('Run: a join timeout survives later heartbeats, a late join clears it', () => {
+  const target = { apiUrl: 'http://x/api', secret: 's', checksum: 'sha256' as const, description: '', ignoreTlsErrors: false, extraChromiumArgs: [] };
+  const backend = { start: async () => {}, stop: async () => {}, capacity: async () => ({ ok: true, notes: [] }) };
+  const run = new Run(scenario('x', 1), target, backend, async () => {}, { botStartTimeoutSeconds: 1 });
+  assert.equal(run.heartbeat({ botId: 'a', state: 'idle' }).command, 'wait');
+  const bot = (run as unknown as { bots: Map<string, { activated: boolean; timedOut?: boolean; state: string; error?: string }> }).bots.get('a')!;
+  bot.activated = true;
+  assert.equal(run.heartbeat({ botId: 'a', state: 'idle' }).command, 'join');
+  assert.equal(run.heartbeat({ botId: 'a', state: 'idle' }).command, 'join'); // the first answer got lost
+  assert.equal(run.heartbeat({ botId: 'a', state: 'joining' }).command, 'continue');
+  Object.assign(bot, { state: 'failed', timedOut: true, error: 'timeout' });
+  run.heartbeat({ botId: 'a', state: 'joining' });
+  assert.equal(bot.state, 'failed');
+  run.heartbeat({ botId: 'a', state: 'joined' });
+  assert.deepEqual([bot.state, bot.error], ['joined', undefined]);
+});
+
+test('Series: a stop during the self-test aborts, a stop during a start reaches the run', async () => {
+  const request = (selfTest: boolean) => seriesRequestSchema.parse({ name: 's', scenarios: ['x'], pauseSeconds: 0, selfTest });
+  const tested = new Series(request(true), [scenario('x')], {
+    start: async () => { throw new Error('must not start'); },
+    selfTest: async () => ({ id: 't', done: Promise.resolve().then(() => { tested.stop(); return false; }), stop: () => {} }),
+  }, async () => {});
+  await tested.execute();
+  assert.equal(tested.record.state, 'aborted');
+
+  let stopped = false;
+  const started = new Series(request(false), [scenario('x')], {
+    start: async () => { started.stop(); return { id: 'r', done: Promise.resolve('aborted' as const), stop: () => { stopped = true; } }; },
+    selfTest: async () => { throw new Error('unused'); },
+  }, async () => {});
+  await started.execute();
+  assert.equal(stopped, true);
 });
