@@ -50,6 +50,8 @@ export type BotSample = z.infer<typeof sampleSchema>;
 /** Bots are only half trusted: their token is readable in the job, and the UI shows these values. */
 export const heartbeatSchema = z.object({
   botId: z.string().min(1).max(253),
+  /** Index of the size group this pod was built for. Bots started by hand send none and take any seat. */
+  group: z.number().int().min(0).optional(),
   state: botState,
   error: z.string().transform((text) => text.slice(0, 500)).optional(),
   /** The bot itself broke, e.g. its browser crashed. That says nothing about the server. */

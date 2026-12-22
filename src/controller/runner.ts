@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { BbbClient, encodeQuery, signQuery, type MeetingInfo, type PresentationSource } from '../shared/bbbApi.js';
 import { evaluateStep, type StepResult } from '../shared/evaluate.js';
 import { t } from '../shared/i18n.js';
-import { buildSlots, usersPerStep, type Slot } from '../shared/plan.js';
+import { botGroups, buildSlots, groupOf, usersPerStep, type BotGroup, type Slot } from '../shared/plan.js';
 import type { Assignment, BotCommand, BotNetwork, BotSample, BotState, Heartbeat } from '../shared/protocol.js';
 import type { Scenario } from '../shared/scenario.js';
 import { joinUserdata } from '../bot/userdata.js';
@@ -82,6 +82,7 @@ export class Run {
   readonly record: RunRecord;
   private readonly bots = new Map<string, LiveBot>();
   private readonly slots: Slot[];
+  private readonly groups: BotGroup[];
   private readonly joinQueue: LiveBot[] = [];
   private samples: { botId: string; sample: BotSample }[] = [];
   private recent: { at: number; botId: string; sample: BotSample }[] = [];
@@ -120,6 +121,7 @@ export class Run {
     };
     this.fullScenario = scenario;
     this.slots = buildSlots(scenario);
+    this.groups = botGroups(scenario);
     this.bbb = new BbbClient({
       apiUrl: target.apiUrl,
       secret: target.secret,
@@ -226,7 +228,9 @@ export class Run {
     let bot = this.bots.get(hb.botId);
     if (!bot) {
       const taken = new Set([...this.bots.values()].map((b) => b.slot?.id));
-      const slot = this.slots.find((s) => !taken.has(s.id));
+      // A pod only fits the roles of its size.
+      const fits = (s: Slot) => hb.group === undefined || groupOf(this.record.scenario, this.groups, s.role) === hb.group;
+      const slot = this.slots.find((s) => !taken.has(s.id) && fits(s));
       bot = { botId: hb.botId, slot, state: 'idle', activated: false, delivered: false, lastSeen: Date.now() };
       this.bots.set(hb.botId, bot);
     }
@@ -279,10 +283,12 @@ export class Run {
     this.record.phase = 'waiting-for-bots';
     this.log(t('run.waiting', { count: this.slots.length }));
     const deadline = Date.now() + this.opts.botStartTimeoutSeconds * 1000;
-    while (this.bots.size < this.slots.length) {
+    // Surplus bots of one size must not hide missing ones of another.
+    const seated = () => [...this.bots.values()].filter((b) => b.slot).length;
+    while (seated() < this.slots.length) {
       if (Date.now() > deadline) {
         throw new Error(
-          t('run.tooFewBots', { started: this.bots.size, expected: this.slots.length }),
+          t('run.tooFewBots', { started: seated(), expected: this.slots.length }),
         );
       }
       await this.pause(1000);
@@ -491,7 +497,6 @@ export class Run {
       await this.backend.start({
         id: this.id,
         token: this.token,
-        bots: this.slots.length,
         scenario,
         maxSeconds: Math.ceil(maxRunSeconds(scenario) + this.opts.botStartTimeoutSeconds),
       });
@@ -549,7 +554,7 @@ export class Run {
     }
     // Bots pick up the stop with their next heartbeat, then the job gets removed.
     await sleep(7000);
-    await this.backend.stop(this.id).catch((err) => this.log(t('run.botsNotRemoved', { error: String(err) })));
+    await this.backend.stop(this.id, this.record.scenario).catch((err) => this.log(t('run.botsNotRemoved', { error: String(err) })));
   }
 }
 

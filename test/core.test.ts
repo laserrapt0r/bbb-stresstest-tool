@@ -4,7 +4,7 @@ import { beforeEach, test } from 'node:test';
 import { BbbClient, escapeXml, presentationXml, signQuery, xmlTag } from '../src/shared/bbbApi.ts';
 import { dictionaries, setLanguage, t } from '../src/shared/i18n.ts';
 import { evaluateStep, percentile, type StepInput } from '../src/shared/evaluate.ts';
-import { buildSlots, parseBytes, parseCpu, resourceNeed, usersPerStep, validatePlan } from '../src/shared/plan.ts';
+import { botGroups, buildSlots, parseBytes, parseCpu, resourceNeed, usersPerStep, validatePlan } from '../src/shared/plan.ts';
 import { heartbeatSchema } from '../src/shared/protocol.ts';
 import { scenarioSchema, sloSchema } from '../src/shared/scenario.ts';
 import { joinUserdata } from '../src/bot/userdata.ts';
@@ -62,6 +62,17 @@ test('Resource need', () => {
   assert.equal(need.memoryBytes, 140 * 1024 ** 3);
   assert.equal(parseCpu('250m'), 0.25);
   assert.equal(parseBytes('1Mi'), 1024 ** 2);
+});
+
+test('Bot size per role: equal sizes share a group, the rest uses the default', () => {
+  const [presenter, camera, listener] = base.roles;
+  const s = scenarioSchema.parse({
+    ...base, meetings: 2, bot: { cpu: '2', memory: '1Gi' },
+    roles: [presenter, { ...camera, cpu: '2000m', memory: '1024Mi' }, { ...listener, cpu: '500m', memory: '512Mi' }],
+  });
+  assert.deepEqual(botGroups(s).map((g) => g.bots), [4, 66]);
+  assert.equal(resourceNeed(s).cpu, 4 * 2 + 66 * 0.5);
+  assert.equal(resourceNeed(s).memoryBytes, (4 + 33) * 1024 ** 3);
 });
 
 test('Checksum follows the BBB rule', () => {

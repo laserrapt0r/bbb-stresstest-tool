@@ -11,6 +11,7 @@ const runId = required('RUN_ID');
 const token = required('BOT_TOKEN');
 const mediaDir = process.env.MEDIA_DIR ?? '/app/media';
 const botId = process.env.BOT_ID ?? `${hostname()}-${randomUUID().slice(0, 6)}`;
+const group = process.env.BOT_GROUP ? Number(process.env.BOT_GROUP) : undefined;
 /** Without a controller nobody could stop this bot, so it leaves on its own. */
 const MAX_CONTROLLER_SILENCE_MS = 120_000;
 
@@ -74,6 +75,7 @@ class Bot {
   private async heartbeat(sample?: BotSample): Promise<BotCommand> {
     const body: Heartbeat = {
       botId,
+      ...(group !== undefined ? { group } : {}),
       state: this.state,
       ...(this.error ? { error: this.error } : {}),
       ...(this.generatorFault ? { generatorFault: true } : {}),

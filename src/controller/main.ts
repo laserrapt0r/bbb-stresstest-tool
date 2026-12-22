@@ -31,7 +31,7 @@ const notSaved = (err: unknown) => console.error(t('run.notSaved', { error: Stri
 for (const run of await store.listRuns()) {
   if (run.phase !== 'finished') {
     // Its job would hold the quota until the deadline.
-    await backend.stop(run.id).catch((err) => console.error(t('run.botsNotRemoved', { error: String(err) })));
+    await backend.stop(run.id, run.scenario).catch((err) => console.error(t('run.botsNotRemoved', { error: String(err) })));
     await store.saveRun({ ...run, phase: 'finished', outcome: 'error', message: t('run.restarted') }).catch(notSaved);
   }
 }
@@ -202,7 +202,7 @@ app.register(async (admin) => {
       ok: problems.length === 0 && capacity.ok,
       problems,
       notes: capacity.notes,
-      need: { bots: need.bots, cpu: need.cpu, memoryGiB: need.memoryBytes / 1024 ** 3 },
+      need: { bots: need.bots, cpu: need.cpu, memoryGiB: need.memoryBytes / 1024 ** 3, groups: need.groups },
       steps: usersPerStep(scenario.load),
       roles: Object.fromEntries(
         scenario.roles.map((r) => [r.name, buildSlots(scenario).filter((s) => s.role.name === r.name && s.meeting === 0).length]),

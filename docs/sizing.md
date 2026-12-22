@@ -65,8 +65,8 @@ few joins overlap and the peak does not matter.
 
 ## What the cluster reserves
 
-`bot.cpu` and `bot.memory` apply to all roles of a scenario and are request and limit at once. The bot with the highest need
-therefore sets the size of all pods.
+The bot size is request and limit at once. `bot.cpu` and `bot.memory` apply to all roles, `roles[].cpu` and `roles[].memory`
+override them for one role. With a single size for all bots, the result is:
 
 | Test case | Recommended per bot | Reserved | With the defaults (2 vCPU, 3 GiB) |
 |---|---|---|---|
@@ -75,6 +75,26 @@ therefore sets the size of all pods.
 | 1 screen, 500 listeners | `cpu: 1500m`, `memory: 1Gi` | 752 vCPU, 501 GiB | 1002 vCPU, 1503 GiB |
 
 At 1500m, a node with 32 vCPU holds about 20 bots. 501 bots need 26 such nodes, or 34 with the defaults.
+
+### Own size per role
+
+For lectures, smaller pods for the listeners pay off:
+
+| Test case | Presenter or panel | Listeners | Reserved | Instead of |
+|---|---|---|---|---|
+| 1 screen, 500 listeners | `cpu: "2"`, `memory: 1Gi` | `cpu: "1"`, `memory: 768Mi` | 502 vCPU, 376 GiB | 752 vCPU, 501 GiB |
+| Panel with 5 cameras, 500 listeners | `cpu: 1500m`, `memory: 1Gi` | `cpu: 750m`, `memory: 768Mi` | 383 vCPU, 380 GiB | 758 vCPU, 505 GiB |
+
+```yaml
+roles:
+  - { name: presenter, count: 1, moderator: true, audio: microphone, screenshare: true, cpu: "2", memory: 1Gi }
+  - { name: listener, fill: true, audio: listen, cpu: "1", memory: 768Mi }
+```
+
+The listener sizes are derived from the measurements per bot and were **not tested with these limits**. Too much throttling makes
+the step invalid, so check at a small size first and enlarge the listeners if needed.
+
+### Notes on the size
 
 - **RAM:** 1 GiB instead of 3 GiB is enough for both common cases.
 - **CPU:** A run with 7 camera users also passed with `cpu: "1"` and `memory: 1Gi`, but was already throttled in 6 % of the

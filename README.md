@@ -52,8 +52,9 @@ come from the server, and `language` (`de` or `en`, default `en`) in the configu
 | `roles[].muted` | Keeps the microphone muted. The default is unmuted, otherwise the audio mixing load is missing |
 | `roles[].nextSlideEverySeconds` | The presenter moves to the next slide in this interval |
 | `roles[].screenshare` | Exactly one user per meeting (`count: 1`), because BBB has only one presenter |
+| `roles[].cpu`, `roles[].memory` | Bot size of this role, e.g. for smaller listeners. Without a value, `bot` applies |
 | `slo` | Limits per step, optionally with Prometheus queries |
-| `bot` | CPU, RAM and `/dev/shm` per bot |
+| `bot` | CPU, RAM and `/dev/shm` per bot, the default for all roles |
 
 ### Result of a step
 
@@ -252,10 +253,10 @@ meeting:
 ### 1. Build the images
 
 ```sh
-docker build --target controller -t REGISTRY/bbb-stress/controller:0.4.0 .
-docker build --target bot -t REGISTRY/bbb-stress/bot:0.4.0 .
-docker push REGISTRY/bbb-stress/controller:0.4.0
-docker push REGISTRY/bbb-stress/bot:0.4.0
+docker build --target controller -t REGISTRY/bbb-stress/controller:0.5.0 .
+docker build --target bot -t REGISTRY/bbb-stress/bot:0.5.0 .
+docker push REGISTRY/bbb-stress/controller:0.5.0
+docker push REGISTRY/bbb-stress/bot:0.5.0
 ```
 
 ### 2. Create the configuration as a secret
@@ -287,8 +288,8 @@ If BBB uses a certificate of an internal CA, add the CA as a secret with the key
 ```sh
 helm upgrade --install bbb-stress deploy/helm/bbb-stress-tool -n NAMESPACE \
   --set existingSecret=bbb-stress-config \
-  --set image.controller=REGISTRY/bbb-stress/controller:0.4.0 \
-  --set image.bot=REGISTRY/bbb-stress/bot:0.4.0 \
+  --set image.controller=REGISTRY/bbb-stress/controller:0.5.0 \
+  --set image.bot=REGISTRY/bbb-stress/bot:0.5.0 \
   --set ingress.enabled=true --set ingress.host=bbb-stress.example.org
 ```
 
@@ -310,6 +311,8 @@ BBB tests do, and only opens the configured BBB server.
 - **Plan the size:** [docs/sizing.md](docs/sizing.md) has measurements per role, charts and extrapolations, e.g. for 100 users with
   camera or 500 listeners. `bot.cpu: 1500m` and `bot.memory: 1Gi` are enough for most tests.
 - **Calibrate:** Before large runs, run the same scenario at a small size and adjust `bot.cpu`.
+- **Size per role:** With `roles[].cpu` and `roles[].memory`, many listeners get smaller pods than the presenter. The controller
+  creates one job per size. The controller and bot images must both be version 0.5.
 - **Host load:** `bot.cpu` as request and limit protects the measurement, but the tool only sees the CPU of its own
   container. It does not detect an overbooked node, so watch the node metrics in Grafana as well.
 - **Join rate:** Keep the rate low unless you test a join storm on purpose. Otherwise join load and steady load mix
@@ -319,9 +322,11 @@ BBB tests do, and only opens the configured BBB server.
 
 With `backend.type: external`, the controller starts no pods. Bots can then run anywhere and only need
 `CONTROLLER_URL`, `RUN_ID` and `BOT_TOKEN`. The controller must be reachable through an ingress with TLS.
-`POST /api/runs` returns the token.
+`POST /api/runs` returns the token. Bot sizes from the scenario have no effect here.
 
 ## Status
+
+**Version 0.5** adds the bot size per role. This feature has not been tested yet.
 
 **Version 0.4** was tested against a real server with BBB 4.0.8: self-test, conferences with 5 and 7 bots and a crashed bot, directly
 over UDP. For BBB 3.0.44, only the selectors and join parameters were checked so far.

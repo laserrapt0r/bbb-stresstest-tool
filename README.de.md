@@ -53,8 +53,9 @@ umstellen. Laufprotokolle, Gründe und API-Fehler kommen vom Server, ihre Sprach
 | `roles[].muted` | Mikrofon bleibt stumm. Standard ist freigeschaltet, sonst fehlt die Last der Audio-Mischung |
 | `roles[].nextSlideEverySeconds` | Der Presenter blättert im angegebenen Abstand weiter |
 | `roles[].screenshare` | Genau ein Nutzer pro Sitzung (`count: 1`), weil BBB nur einen Presenter hat |
+| `roles[].cpu`, `roles[].memory` | Eigene Bot-Größe der Rolle, z. B. kleinere Zuhörer. Ohne Angabe gilt `bot` |
 | `slo` | Grenzwerte pro Stufe, optional auch Prometheus-Abfragen |
-| `bot` | CPU, RAM und `/dev/shm` pro Bot |
+| `bot` | CPU, RAM und `/dev/shm` pro Bot, Standard für alle Rollen |
 
 ### Ergebnis einer Stufe
 
@@ -260,10 +261,10 @@ meeting:
 ### 1. Images bauen
 
 ```sh
-docker build --target controller -t REGISTRY/bbb-stress/controller:0.4.0 .
-docker build --target bot -t REGISTRY/bbb-stress/bot:0.4.0 .
-docker push REGISTRY/bbb-stress/controller:0.4.0
-docker push REGISTRY/bbb-stress/bot:0.4.0
+docker build --target controller -t REGISTRY/bbb-stress/controller:0.5.0 .
+docker build --target bot -t REGISTRY/bbb-stress/bot:0.5.0 .
+docker push REGISTRY/bbb-stress/controller:0.5.0
+docker push REGISTRY/bbb-stress/bot:0.5.0
 ```
 
 ### 2. Konfiguration als Secret anlegen
@@ -295,8 +296,8 @@ Nutzt BBB ein Zertifikat einer internen CA, kommt diese als Secret mit dem Schl�
 ```sh
 helm upgrade --install bbb-stress deploy/helm/bbb-stress-tool -n NAMESPACE \
   --set existingSecret=bbb-stress-config \
-  --set image.controller=REGISTRY/bbb-stress/controller:0.4.0 \
-  --set image.bot=REGISTRY/bbb-stress/bot:0.4.0 \
+  --set image.controller=REGISTRY/bbb-stress/controller:0.5.0 \
+  --set image.bot=REGISTRY/bbb-stress/bot:0.5.0 \
   --set ingress.enabled=true --set ingress.host=bbb-stress.example.org
 ```
 
@@ -318,6 +319,8 @@ Alle Pods laufen nach dem Profil `restricted` mit `readOnlyRootFilesystem`. Chro
 - **Größe planen:** [docs/sizing.de.md](docs/sizing.de.md) enthält Messwerte pro Rolle, Kurven und Hochrechnungen, z. B. für
   100 Nutzer mit Kamera oder 500 Zuhörer. Für die meisten Tests genügen `bot.cpu: 1500m` und `bot.memory: 1Gi`.
 - **Kalibrieren:** Vor großen Läufen dasselbe Szenario klein fahren und `bot.cpu` anpassen.
+- **Größe je Rolle:** Mit `roles[].cpu` und `roles[].memory` bekommen viele Zuhörer kleinere Pods als der Presenter. Der
+  Controller legt pro Größe einen eigenen Job an. Controller- und Bot-Image müssen dafür beide Version 0.5 haben.
 - **Host-Last:** `bot.cpu` als Request und Limit schützt die Messung, das Tool sieht aber nur die CPU des eigenen
   Containers. Eine überbuchte Node erkennt es nicht, deshalb Node-Metriken in Grafana mitbeobachten.
 - **Join-Rate:** Die Rate gering halten, außer wenn gezielt ein Join-Sturm getestet wird. Sonst
@@ -326,10 +329,12 @@ Alle Pods laufen nach dem Profil `restricted` mit `readOnlyRootFilesystem`. Chro
 ### Bots aus einem anderen Cluster
 
 Mit `backend.type: external` startet der Controller keine Pods. Bots können dann überall laufen und
-brauchen nur `CONTROLLER_URL`, `RUN_ID` und `BOT_TOKEN`. Der Controller muss dafür per Ingress mit TLS
+brauchen nur `CONTROLLER_URL`, `RUN_ID` und `BOT_TOKEN`. Bot-Größen aus dem Szenario wirken hier nicht. Der Controller muss dafür per Ingress mit TLS
 erreichbar sein. `POST /api/runs` liefert das Token zurück.
 
 ## Status
+
+**Version 0.5** ergänzt die Bot-Größe je Rolle. Diese Funktion ist noch nicht getestet.
 
 **Version 0.4** wurde gegen einen echten Server mit BBB 4.0.8 geprüft: Selbsttest, Konferenzen mit 5 und 7 Bots und ein
 abgestürzter Bot, direkt über UDP. Für BBB 3.0.44 sind bisher nur Selektoren und Join-Parameter geprüft.

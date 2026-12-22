@@ -73,6 +73,22 @@ test('Run: a join timeout survives later heartbeats, a late join clears it', () 
   assert.deepEqual([bot.state, bot.error], ['joined', undefined]);
 });
 
+test('Run: a pod only gets a seat of its size', () => {
+  const target = { apiUrl: 'http://x/api', secret: 's', checksum: 'sha256' as const, description: '', ignoreTlsErrors: false, extraChromiumArgs: [] };
+  const backend = { start: async () => {}, stop: async () => {}, capacity: async () => ({ ok: true, notes: [] }) };
+  const sized = scenarioSchema.parse({
+    name: 'x', target: 't', load: { mode: 'fixed', usersPerMeeting: 2 },
+    roles: [{ name: 'speaker', count: 1, audio: 'microphone' }, { name: 'listener', fill: true, cpu: '500m' }],
+  });
+  const run = new Run(sized, target, backend, async () => {}, { botStartTimeoutSeconds: 1 });
+  const bots = (run as unknown as { bots: Map<string, { slot?: { role: { name: string } } }> }).bots;
+  assert.equal(run.heartbeat({ botId: 'small', group: 1, state: 'idle' }).command, 'wait');
+  assert.equal(run.heartbeat({ botId: 'surplus', group: 1, state: 'idle' }).command, 'stop');
+  assert.equal(run.heartbeat({ botId: 'large', group: 0, state: 'idle' }).command, 'wait');
+  assert.equal(bots.get('small')?.slot?.role.name, 'listener');
+  assert.equal(bots.get('large')?.slot?.role.name, 'speaker');
+});
+
 test('Series: a stop during the self-test aborts, a stop during a start reaches the run', async () => {
   const request = (selfTest: boolean) => seriesRequestSchema.parse({ name: 's', scenarios: ['x'], pauseSeconds: 0, selfTest });
   const tested = new Series(request(true), [scenario('x')], {

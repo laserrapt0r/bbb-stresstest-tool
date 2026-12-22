@@ -18,6 +18,9 @@ export const roleSchema = z
     screenshare: z.boolean().default(false),
     /** Presenter activity: moves to the next slide in this interval. */
     nextSlideEverySeconds: z.number().int().positive().optional(),
+    /** Pod size of this role. Without a value, `bot.cpu` and `bot.memory` apply. */
+    cpu: quantity.optional(),
+    memory: quantity.optional(),
   })
   .refine((r) => (r.count !== undefined) !== (r.fill === true), {
     error: () => t('role.countOrFill'),

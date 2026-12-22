@@ -66,8 +66,8 @@ Der Bedarf wächst gleichmäßig mit der Zahl der Zuhörer, je Zuhörer 0,31 vCP
 
 ## Was der Cluster reserviert
 
-`bot.cpu` und `bot.memory` gelten für alle Rollen eines Szenarios und sind Request und Limit zugleich. Der Bot mit dem
-höchsten Bedarf bestimmt also die Größe aller Pods.
+Die Bot-Größe ist Request und Limit zugleich. `bot.cpu` und `bot.memory` gelten für alle Rollen, `roles[].cpu` und
+`roles[].memory` überschreiben sie für eine Rolle. Mit einer einzigen Größe für alle ergibt sich:
 
 | Testfall | Empfehlung pro Bot | Reserviert | Mit der Voreinstellung (2 vCPU, 3 GiB) |
 |---|---|---|---|
@@ -76,6 +76,26 @@ höchsten Bedarf bestimmt also die Größe aller Pods.
 | 1 Bildschirm, 500 Zuhörer | `cpu: 1500m`, `memory: 1Gi` | 752 vCPU, 501 GiB | 1002 vCPU, 1503 GiB |
 
 Auf eine Node mit 32 vCPU passen bei 1500m rund 20 Bots. Für 501 Bots sind das 26 Nodes, bei der Voreinstellung 34.
+
+### Eigene Größe je Rolle
+
+Bei Vorträgen lohnen sich kleinere Pods für die Zuhörer:
+
+| Testfall | Presenter oder Podium | Zuhörer | Reserviert | Statt |
+|---|---|---|---|---|
+| 1 Bildschirm, 500 Zuhörer | `cpu: "2"`, `memory: 1Gi` | `cpu: "1"`, `memory: 768Mi` | 502 vCPU, 376 GiB | 752 vCPU, 501 GiB |
+| Podium mit 5 Kameras, 500 Zuhörer | `cpu: 1500m`, `memory: 1Gi` | `cpu: 750m`, `memory: 768Mi` | 383 vCPU, 380 GiB | 758 vCPU, 505 GiB |
+
+```yaml
+roles:
+  - { name: presenter, count: 1, moderator: true, audio: microphone, screenshare: true, cpu: "2", memory: 1Gi }
+  - { name: listener, fill: true, audio: listen, cpu: "1", memory: 768Mi }
+```
+
+Die Größen der Zuhörer sind aus den Messwerten pro Bot abgeleitet und **nicht mit diesen Limits getestet**. Bei zu viel
+Drosselung wird die Stufe ungültig, deshalb vorher klein prüfen und die Zuhörer bei Bedarf vergrößern.
+
+### Hinweise zur Größe
 
 - **RAM:** 1 GiB statt 3 GiB reicht für beide üblichen Fälle.
 - **CPU:** Ein Lauf mit 7 Kamera-Nutzern bestand auch mit `cpu: "1"` und `memory: 1Gi`, wurde dabei aber schon in 6 % der

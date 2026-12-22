@@ -81,11 +81,47 @@ export function parseBytes(q: string): number {
   return Number(m[1]) * (m[2] ? (factor[m[2]] ?? 1) : 1);
 }
 
+/** Bots of the same size. Each group becomes a job of its own, because all pods of a job are equal. */
+export interface BotGroup {
+  cpu: string;
+  memory: string;
+  bots: number;
+}
+
+export function roleSize(s: Scenario, role: Role): { cpu: string; memory: string } {
+  return { cpu: role.cpu ?? s.bot.cpu, memory: role.memory ?? s.bot.memory };
+}
+
+const sameSize = (a: { cpu: string; memory: string }, b: { cpu: string; memory: string }) =>
+  parseCpu(a.cpu) === parseCpu(b.cpu) && parseBytes(a.memory) === parseBytes(b.memory);
+
+/** The order only depends on the scenario, so the index identifies a group in the controller and in its bots. */
+export function botGroups(s: Scenario): BotGroup[] {
+  const maxUsers = usersPerStep(s.load).at(-1) ?? 0;
+  const fixed = s.roles.reduce((sum, r) => sum + (r.count ?? 0), 0);
+  const groups: BotGroup[] = [];
+  for (const role of s.roles) {
+    const bots = (role.fill ? Math.max(0, maxUsers - fixed) : (role.count ?? 0)) * s.meetings;
+    if (bots === 0) continue;
+    const size = roleSize(s, role);
+    const group = groups.find((g) => sameSize(g, size));
+    if (group) group.bots += bots;
+    else groups.push({ ...size, bots });
+  }
+  return groups;
+}
+
+export function groupOf(s: Scenario, groups: BotGroup[], role: Role): number {
+  const size = roleSize(s, role);
+  return groups.findIndex((g) => sameSize(g, size));
+}
+
 export function resourceNeed(s: Scenario) {
-  const bots = (usersPerStep(s.load).at(-1) ?? 0) * s.meetings;
+  const groups = botGroups(s);
   return {
-    bots,
-    cpu: bots * parseCpu(s.bot.cpu),
-    memoryBytes: bots * parseBytes(s.bot.memory),
+    bots: (usersPerStep(s.load).at(-1) ?? 0) * s.meetings,
+    cpu: groups.reduce((sum, g) => sum + g.bots * parseCpu(g.cpu), 0),
+    memoryBytes: groups.reduce((sum, g) => sum + g.bots * parseBytes(g.memory), 0),
+    groups,
   };
 }

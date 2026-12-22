@@ -54,7 +54,7 @@ a.button{padding:7px 12px;border:1px solid var(--line);border-radius:6px;color:v
   </div>
 
   <h2 style="margin-top:16px" data-t="Rollen">Rollen</h2>
-  <div class="scroll"><table><thead><tr><th data-t="Name">Name</th><th data-t="Anzahl">Anzahl</th><th data-t="Rest auffüllen">Rest auffüllen</th><th data-t="Moderator">Moderator</th><th data-t="Audio">Audio</th><th data-t="Stumm">Stumm</th><th data-t="Kamera">Kamera</th><th data-t="Screen">Screen</th><th></th></tr></thead><tbody id="roles"></tbody></table></div>
+  <div class="scroll"><table><thead><tr><th data-t="Name">Name</th><th data-t="Anzahl">Anzahl</th><th data-t="Rest auffüllen">Rest auffüllen</th><th data-t="Moderator">Moderator</th><th data-t="Audio">Audio</th><th data-t="Stumm">Stumm</th><th data-t="Kamera">Kamera</th><th data-t="Screen">Screen</th><th data-t="Bot-CPU">Bot-CPU</th><th data-t="Bot-RAM">Bot-RAM</th><th></th></tr></thead><tbody id="roles"></tbody></table></div>
   <button onclick="addRole()" style="margin-top:8px" data-t="Rolle hinzufügen">Rolle hinzufügen</button>
 
   <details style="margin-top:16px"><summary data-t="Grenzwerte, Bot-Ressourcen und Meeting-Parameter">Grenzwerte, Bot-Ressourcen und Meeting-Parameter</summary>
@@ -115,7 +115,7 @@ const en = {
   'BBB Lasttest':'BBB load test','Sprache':'Language','Anmeldung':'Sign in','Anmelden':'Sign in','Szenario':'Scenario','Vorlage':'Template','Name':'Name','Ziel':'Target','Sitzungen':'Meetings','Modus':'Mode',
   'Stufen bis zur Grenze':'Steps up to the limit','Feste Last':'Fixed load','Start: Nutzer pro Sitzung':'Start: users per meeting','Schrittweite':'Step size','Maximum':'Maximum','Nutzer pro Sitzung':'Users per meeting',
   'Beitritte pro Sekunde':'Joins per second','Messdauer pro Stufe (s)':'Measuring time per step (s)','Einschwingzeit (s)':'Settling time (s)','Rollen':'Roles','Anzahl':'Count','Rest auffüllen':'Fill the rest','Moderator':'Moderator',
-  'Audio':'Audio','Stumm':'Muted','Kamera':'Camera','Screen':'Screen','Rolle hinzufügen':'Add role','Entfernen':'Remove','Rollenname':'Role name','Screensharing':'Screen sharing','keins':'none','nur hören':'listen only','Mikrofon':'Microphone',
+  'Audio':'Audio','Stumm':'Muted','Kamera':'Camera','Screen':'Screen','Rolle hinzufügen':'Add role','Entfernen':'Remove','Rollenname':'Role name','Standard':'Default','Screensharing':'Screen sharing','keins':'none','nur hören':'listen only','Mikrofon':'Microphone',
   'Grenzwerte, Bot-Ressourcen und Meeting-Parameter':'Limits, bot resources and meeting parameters','Join-Fehler max. %':'Join failures max. %','Join-Dauer P95 max. s':'Join time P95 max. s','Audio-Verlust max. %':'Audio loss max. %','Video-Verlust max. %':'Video loss max. %',
   'Jitter P95 max. ms':'Jitter P95 max. ms','RTT P95 max. ms':'RTT P95 max. ms','Freezes pro Minute je Stream max.':'Freezes per minute and stream max.','Bots ohne Audio/Video max. %':'Bots without audio/video max. %','Bot-CPU max. %':'Bot CPU max. %','Bot-Drosselung max. %':'Bot throttling max. %','Bot-CPU':'Bot CPU','Bot-RAM':'Bot RAM','Bot /dev/shm':'Bot /dev/shm',
   'Prometheus-Regeln (JSON: name, query, max)':'Prometheus rules (JSON: name, query, max)','Parameter für /create (JSON, z. B. {"audioBridge":"bbb-webrtc-sfu"})':'Parameters for /create (JSON, e.g. {"audioBridge":"bbb-webrtc-sfu"})',
@@ -188,6 +188,8 @@ function addRole(r = { name: 'rolle', count: 1, audio: 'listen' }) {
     <td><input data-k="muted" data-t-aria="Stumm" aria-label="Stumm" type="checkbox" ${r.muted ? 'checked' : ''}></td>
     <td><input data-k="webcam" data-t-aria="Kamera" aria-label="Kamera" type="checkbox" ${r.webcam ? 'checked' : ''}></td>
     <td><input data-k="screenshare" data-t-aria="Screensharing" aria-label="Screensharing" type="checkbox" ${r.screenshare ? 'checked' : ''}></td>
+    <td><input data-k="cpu" data-t-aria="Bot-CPU" aria-label="Bot-CPU" data-t-placeholder="Standard" style="width:90px" value="${esc(r.cpu ?? '')}"></td>
+    <td><input data-k="memory" data-t-aria="Bot-RAM" aria-label="Bot-RAM" data-t-placeholder="Standard" style="width:90px" value="${esc(r.memory ?? '')}"></td>
     <td><button onclick="this.closest('tr').remove()" data-t="Entfernen"></button></td>`;
   tr.dataset.slide = r.nextSlideEverySeconds ?? '';
   $('roles').append(tr); applyLang();
@@ -225,6 +227,7 @@ async function collect() {
     const fillRole = v('fill').checked;
     return { name: v('name').value, ...(fillRole ? { fill: true } : { count: Number(v('count').value) }), moderator: v('moderator').checked,
       audio: v('audio').value, muted: v('muted').checked, webcam: v('webcam').checked, screenshare: v('screenshare').checked,
+      ...(v('cpu').value.trim() ? { cpu: v('cpu').value.trim() } : {}), ...(v('memory').value.trim() ? { memory: v('memory').value.trim() } : {}),
       ...(tr.dataset.slide ? { nextSlideEverySeconds: Number(tr.dataset.slide) } : {}) };
   });
   const common = { joinPerSecond: +$('joinPerSecond').value, holdSeconds: +$('holdSeconds').value, settleSeconds: +$('settleSeconds').value };
@@ -246,6 +249,7 @@ const preflight = () => act(async () => {
   const r = await api('/api/preflight', { method: 'POST', body: JSON.stringify(await collect()) });
   return [T(r.ok ? 'Bereit zum Start' : 'Nicht startbar'), ...r.problems,
     `Bots: ${r.need.bots}, CPU: ${r.need.cpu} vCPU, RAM: ${r.need.memoryGiB.toFixed(1)} GiB`,
+    ...(r.need.groups.length > 1 ? r.need.groups.map((g) => `  ${g.bots} × ${g.cpu} vCPU, ${g.memory}`) : []),
     `${T('Stufen')}: ${r.steps.join(' → ')} ${T('Nutzer/Sitzung')}`, ...r.notes].join('\n');
 });
 const startRun = () => act(async () => { const r = await api(`/api/runs${$('runSelfTest').checked ? '?selfTest=true' : ''}`, { method: 'POST', body: JSON.stringify(await collect()) }); refresh(); return T('Gestartet') + ': ' + (r.id ?? r.seriesId); });

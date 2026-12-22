@@ -3,7 +3,7 @@ import { Agent, fetch as undiciFetch } from 'undici';
 import { t } from '../shared/i18n.js';
 import type { KubernetesBackendConfig } from './config.js';
 import type { Scenario } from '../shared/scenario.js';
-import { parseBytes, parseCpu, resourceNeed } from '../shared/plan.js';
+import { botGroups, parseBytes, parseCpu, resourceNeed, type BotGroup } from '../shared/plan.js';
 
 export interface Capacity {
   ok: boolean;
@@ -11,9 +11,16 @@ export interface Capacity {
   notes: string[];
 }
 
+interface RunStart {
+  id: string;
+  token: string;
+  scenario: Scenario;
+  maxSeconds: number;
+}
+
 export interface BotBackend {
-  start(run: { id: string; token: string; bots: number; scenario: Scenario; maxSeconds: number }): Promise<void>;
-  stop(runId: string): Promise<void>;
+  start(run: RunStart): Promise<void>;
+  stop(runId: string, scenario: Scenario): Promise<void>;
   capacity(scenario: Scenario): Promise<Capacity>;
 }
 
@@ -28,23 +35,28 @@ export class ExternalBackend implements BotBackend {
 
 const SA_DIR = '/var/run/secrets/kubernetes.io/serviceaccount';
 
+/** The first job keeps the plain name, so runs of older versions can still be cleaned up. */
+const jobName = (runId: string, group: number) => `bbb-stress-${runId}${group ? `-${group}` : ''}`;
+
 export function jobManifest(
   cfg: KubernetesBackendConfig,
   publicUrl: string,
-  run: { id: string; token: string; bots: number; scenario: Scenario; maxSeconds: number },
+  run: RunStart,
+  group: number,
+  size: BotGroup,
 ) {
   const { bot } = run.scenario;
-  const resources = { cpu: bot.cpu, memory: bot.memory };
+  const resources = { cpu: size.cpu, memory: size.memory };
   const labels = { 'app.kubernetes.io/name': 'bbb-stress-bot', 'bbb-stress/run': run.id };
   return {
     apiVersion: 'batch/v1',
     kind: 'Job',
-    metadata: { name: `bbb-stress-${run.id}`, namespace: cfg.namespace, labels },
+    metadata: { name: jobName(run.id, group), namespace: cfg.namespace, labels },
     spec: {
-      completions: run.bots,
-      parallelism: run.bots,
+      completions: size.bots,
+      parallelism: size.bots,
       // A lost bot is a measurement, not something to hide with a replacement.
-      backoffLimit: run.bots,
+      backoffLimit: size.bots,
       activeDeadlineSeconds: run.maxSeconds,
       ttlSecondsAfterFinished: 600,
       template: {
@@ -81,6 +93,7 @@ export function jobManifest(
                 { name: 'CONTROLLER_URL', value: publicUrl },
                 { name: 'RUN_ID', value: run.id },
                 { name: 'BOT_TOKEN', value: run.token },
+                { name: 'BOT_GROUP', value: String(group) },
                 { name: 'HOME', value: '/tmp' },
                 { name: 'BOT_ID', valueFrom: { fieldRef: { fieldPath: 'metadata.name' } } },
               ],
@@ -129,21 +142,30 @@ export class KubernetesBackend implements BotBackend {
     });
   }
 
-  async start(run: Parameters<BotBackend['start']>[0]): Promise<void> {
-    const res = await this.request(
-      'POST',
-      `/apis/batch/v1/namespaces/${this.cfg.namespace}/jobs`,
-      jobManifest(this.cfg, this.publicUrl, run),
-    );
-    if (!res.ok) throw new Error(t('k8s.jobCreate', { status: res.status, body: await res.text() }));
+  async start(run: RunStart): Promise<void> {
+    // If one job fails, the teardown of the run removes the others.
+    for (const [group, size] of botGroups(run.scenario).entries()) {
+      const res = await this.request(
+        'POST',
+        `/apis/batch/v1/namespaces/${this.cfg.namespace}/jobs`,
+        jobManifest(this.cfg, this.publicUrl, run, group, size),
+      );
+      if (!res.ok) throw new Error(t('k8s.jobCreate', { status: res.status, body: await res.text() }));
+    }
   }
 
-  async stop(runId: string): Promise<void> {
-    const res = await this.request(
-      'DELETE',
-      `/apis/batch/v1/namespaces/${this.cfg.namespace}/jobs/bbb-stress-${runId}?propagationPolicy=Background`,
-    );
-    if (!res.ok && res.status !== 404) throw new Error(t('k8s.jobDelete', { status: res.status }));
+  async stop(runId: string, scenario: Scenario): Promise<void> {
+    const remove = async (group: number) => {
+      const res = await this.request(
+        'DELETE',
+        `/apis/batch/v1/namespaces/${this.cfg.namespace}/jobs/${jobName(runId, group)}?propagationPolicy=Background`,
+      );
+      if (!res.ok && res.status !== 404) throw new Error(t('k8s.jobDelete', { status: res.status }));
+    };
+    // Try all of them, even if one fails.
+    const results = await Promise.allSettled(botGroups(scenario).map((_, group) => remove(group)));
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   async capacity(scenario: Scenario): Promise<Capacity> {
