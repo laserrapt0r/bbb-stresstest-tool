@@ -1,24 +1,26 @@
 import type { Page } from 'playwright';
+import { JOIN_LIMIT_SECONDS } from '../shared/protocol.js';
 import type { Role } from '../shared/scenario.js';
 
 import { ui } from './selectors.js';
 
-const MEDIA_TIMEOUT_MS = 90_000;
-const UNMUTE_TIMEOUT_MS = 45_000;
 const AUDIO_PATIENCE_MS = 4_000;
 const WEBCAM_PATIENCE_MS = 8_000;
 /** BBB drops a camera that does not connect after 30 s. Until then nothing is certain. */
 const WEBCAM_UNCONFIRMED_MS = 35_000;
+const PROBE_TIMEOUT_MS = 15_000;
+
+/** Time left for Playwright, where 0 would mean no limit at all. */
+const left = (deadline: number): number => Math.max(1, deadline - Date.now());
 
 /**
  * The join parameters usually connect the audio without any click. Under load the BBB client sometimes
  * never opens its audio dialog, though, and leaves the user with the "Join audio" button. People click it, so do bots.
  */
-async function connectAudio(page: Page, role: Role): Promise<void> {
+async function connectAudio(page: Page, role: Role, deadline: number): Promise<void> {
   if (role.audio === 'none') return;
   const joined = page.locator(ui.audioJoined);
   const choice = page.locator(role.audio === 'listen' ? ui.listenOnlyButton : ui.microphoneButton);
-  const deadline = Date.now() + MEDIA_TIMEOUT_MS;
   let nextClick = 0;
   let nextOpen = Date.now() + AUDIO_PATIENCE_MS;
   while (Date.now() < deadline) {
@@ -34,15 +36,14 @@ async function connectAudio(page: Page, role: Role): Promise<void> {
     }
     await page.waitForTimeout(200);
   }
-  throw new Error(`not connected after ${MEDIA_TIMEOUT_MS / 1000} s`);
+  throw new Error(`not connected ${JOIN_LIMIT_SECONDS} s after the join started`);
 }
 
 /**
  * BBB joins microphones muted. Without this step the test understates the audio load.
  * The label can change under the click, which then mutes the microphone. So only the final state counts.
  */
-async function unmute(page: Page): Promise<void> {
-  const deadline = Date.now() + UNMUTE_TIMEOUT_MS;
+async function unmute(page: Page, deadline: number): Promise<void> {
   let nextClick = 0;
   while (Date.now() < deadline) {
     if (await page.locator(ui.muteMic).isVisible()) return;
@@ -52,7 +53,7 @@ async function unmute(page: Page): Promise<void> {
     }
     await page.waitForTimeout(200);
   }
-  throw new Error(`microphone still muted after ${UNMUTE_TIMEOUT_MS / 1000} s`);
+  throw new Error(`microphone still muted ${JOIN_LIMIT_SECONDS} s after the join started`);
 }
 
 /** The button already says "stop" while the camera still connects. Only a negotiated sender proves the own camera: LiveKit adds the track to a connection that is already up. */
@@ -68,8 +69,7 @@ const cameraSends = (page: Page): Promise<boolean> =>
  * The camera usually starts by itself. A click in that moment would hit the button after it turned into
  * "stop sharing" and end the camera, so the bot clicks only if BBB stays idle or the camera drops out again.
  */
-async function connectWebcam(page: Page): Promise<void> {
-  const deadline = Date.now() + MEDIA_TIMEOUT_MS;
+async function connectWebcam(page: Page, deadline: number): Promise<void> {
   let nextClick = Date.now() + WEBCAM_PATIENCE_MS;
   let shownSince: number | undefined;
   while (Date.now() < deadline) {
@@ -95,12 +95,12 @@ async function connectWebcam(page: Page): Promise<void> {
     }
     await page.waitForTimeout(200);
   }
-  throw new Error(`not connected after ${MEDIA_TIMEOUT_MS / 1000} s`);
+  throw new Error(`not connected ${JOIN_LIMIT_SECONDS} s after the join started`);
 }
 
-async function connectScreenShare(page: Page): Promise<void> {
-  await page.locator(ui.startScreenShare).click({ timeout: MEDIA_TIMEOUT_MS });
-  await page.locator(ui.screenShareJoined).waitFor({ timeout: MEDIA_TIMEOUT_MS });
+async function connectScreenShare(page: Page, deadline: number): Promise<void> {
+  await page.locator(ui.startScreenShare).click({ timeout: left(deadline) });
+  await page.locator(ui.screenShareJoined).waitFor({ timeout: left(deadline) });
 }
 
 /** BBB turns the button back as soon as the share has ended. An answer that does not come proves nothing. */
@@ -125,12 +125,10 @@ async function missingElements(page: Page, role: Role): Promise<string[]> {
   if (role.audio !== 'none') expected.push('audioJoined');
   if (role.audio === 'microphone') expected.push('muteMic');
   if (role.screenshare) expected.push('startScreenShare', 'nextSlide');
-  const missing: string[] = [];
-  for (const name of expected) {
-    const found = await page.locator(ui[name]).first().waitFor({ timeout: 15_000 }).then(() => true, () => false);
-    if (!found) missing.push(name);
-  }
-  return missing;
+  // All at once, so that several missing elements do not use up the time for the join.
+  const found = await Promise.all(expected.map((name) =>
+    page.locator(ui[name]).first().waitFor({ timeout: PROBE_TIMEOUT_MS }).then(() => true, () => false)));
+  return expected.filter((_, i) => !found[i]);
 }
 
 export interface JoinOptions {
@@ -138,18 +136,19 @@ export interface JoinOptions {
   probe?: boolean | undefined;
 }
 
-/** Resolves when all media of the role are confirmed by the client UI. */
+/** Resolves when all media of the role are confirmed by the client UI. All stages share one time limit. */
 export async function joinMeeting(page: Page, joinUrl: string, role: Role, options: JoinOptions = {}): Promise<string[]> {
+  const deadline = Date.now() + JOIN_LIMIT_SECONDS * 1000;
   await stage('open client', async () => {
-    await page.goto(joinUrl, { waitUntil: 'domcontentloaded', timeout: MEDIA_TIMEOUT_MS });
-    await page.locator(ui.ready).waitFor({ timeout: MEDIA_TIMEOUT_MS });
+    await page.goto(joinUrl, { waitUntil: 'domcontentloaded', timeout: left(deadline) });
+    await page.locator(ui.ready).waitFor({ timeout: left(deadline) });
   });
-  await stage('audio', () => connectAudio(page, role));
-  if (role.audio === 'microphone' && !role.muted) await stage('unmute', () => unmute(page));
-  if (role.webcam) await stage('webcam', () => connectWebcam(page));
+  await stage('audio', () => connectAudio(page, role, deadline));
+  if (role.audio === 'microphone' && !role.muted) await stage('unmute', () => unmute(page, deadline));
+  if (role.webcam) await stage('webcam', () => connectWebcam(page, deadline));
   // Before the screen share, which replaces the presentation and its controls.
   const missing = options.probe ? await missingElements(page, role) : [];
-  if (role.screenshare) await stage('screen share', () => connectScreenShare(page));
+  if (role.screenshare) await stage('screen share', () => connectScreenShare(page, deadline));
   return missing;
 }
 

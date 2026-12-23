@@ -5,6 +5,7 @@ import { evaluateStep, shownQuality, type StepResult, type TimelinePoint } from 
 import { t } from '../shared/i18n.js';
 import { botGroups, buildSlots, groupOf, usersPerStep, type BotGroup, type Slot } from '../shared/plan.js';
 import type { Assignment, BotCommand, BotNetwork, BotSample, BotState, Heartbeat } from '../shared/protocol.js';
+import { JOIN_LIMIT_SECONDS } from '../shared/protocol.js';
 import type { Scenario } from '../shared/scenario.js';
 import { joinUserdata } from '../bot/userdata.js';
 import type { BotBackend } from './backend.js';
@@ -87,7 +88,8 @@ const MAX_RUN_EXTRA_SECONDS = 1800;
 const BOT_SILENCE_MS = 45_000;
 /** Waiting bots ask at least every 4 s, and a request takes 15 s at most. */
 const WAITING_SILENCE_MS = 20_000;
-const JOIN_TIMEOUT_MS = 240_000;
+/** Bots give up by themselves and report the reason. The extra time lets that report arrive. */
+const JOIN_TIMEOUT_MS = (JOIN_LIMIT_SECONDS + 15) * 1000;
 const LIVE_WINDOW_MS = 60_000;
 /** Hundreds of bots can fail in hundreds of ways, and the list ends up in the report. */
 const MAX_LISTED_ERRORS = 10;

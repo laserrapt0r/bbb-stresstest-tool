@@ -34,7 +34,7 @@ export const roleSchema = z
 
 export const sloSchema = z.strictObject({
   maxJoinFailurePct: z.number().min(0).default(2),
-  maxJoinP95Seconds: z.number().positive().default(45),
+  maxJoinP95Seconds: z.number().positive().default(15),
   maxAudioLossPct: z.number().min(0).default(3),
   maxVideoLossPct: z.number().min(0).default(3),
   maxJitterMs: z.number().positive().default(60),

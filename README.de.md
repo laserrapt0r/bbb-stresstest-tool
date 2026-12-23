@@ -78,6 +78,10 @@ Vier Regeln verhindern, dass ein Problem im Durchschnitt untergeht:
   einzelner nicht ins Gewicht und zählt wie jeder andere Bot.
 - **Teilnehmerzahl:** Abweichungen von der BBB-API sind nur im Rahmen von `slo.maxJoinFailurePct` erlaubt.
 
+Ein Beitritt dauert, bis alle Medien der Rolle verbunden sind. 95 % der Beitritte müssen innerhalb von
+`slo.maxJoinP95Seconds` (Standard 15 s) fertig sein. Nach 60 s gibt ein Bot auf. Das zählt als fehlgeschlagener Beitritt,
+und der Bericht nennt den Schritt, an dem er hing.
+
 `getMeetingInfo` meldet in BBB 3 und 4 bei `listenerCount` 0, reine Zuhörer zählen als Voice-Teilnehmer. Das
 Tool prüft deshalb nur Teilnehmer und Kameras.
 

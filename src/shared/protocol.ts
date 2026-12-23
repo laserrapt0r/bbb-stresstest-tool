@@ -4,6 +4,9 @@ import type { Role } from './scenario.js';
 const botState = z.enum(['idle', 'joining', 'joined', 'failed', 'lost', 'stopped']);
 export type BotState = z.infer<typeof botState>;
 
+/** Nobody waits longer than this to get into a meeting. The bot gives up and names the stage it is stuck in. */
+export const JOIN_LIMIT_SECONDS = 60;
+
 /** Everything a bot needs. The API secret stays in the controller. */
 export interface Assignment {
   joinUrl: string;

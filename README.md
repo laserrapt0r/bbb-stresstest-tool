@@ -76,6 +76,9 @@ Four rules keep a problem from disappearing in the average:
   a single one carries little weight and counts like any other bot.
 - **Participant count:** Differences to the BBB API are only tolerated within `slo.maxJoinFailurePct`.
 
+A join lasts until all media of the role are connected. 95 % of the joins have to finish within `slo.maxJoinP95Seconds`
+(default 15 s). After 60 s a bot gives up, which counts as a failed join, and the report names the stage it was stuck in.
+
 In BBB 3 and 4, `getMeetingInfo` reports `listenerCount` 0 and counts pure listeners as voice participants. The
 tool therefore only checks participants and cameras.
 
