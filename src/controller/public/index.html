@@ -42,15 +42,17 @@ a.button{padding:7px 12px;border:1px solid var(--line);border-radius:6px;color:v
     <label><span data-t="Vorlage">Vorlage</span><select id="preset" onchange="applyPreset()" aria-describedby="presetDescription"></select></label>
     <label><span data-t="Name">Name</span><input id="name"></label>
     <label><span data-t="Ziel">Ziel</span><select id="target"></select></label>
-    <label><span data-t="Sitzungen">Sitzungen</span><input id="meetings" type="number" min="1"></label>
-    <label><span data-t="Modus">Modus</span><select id="mode" onchange="toggleMode()"><option value="steps" data-t="Stufen bis zur Grenze">Stufen bis zur Grenze</option><option value="fixed" data-t="Feste Last">Feste Last</option></select></label>
+    <label><span id="meetingsLabel" data-t="Sitzungen">Sitzungen</span><input id="meetings" type="number" min="1"></label>
+    <label><span data-t="Modus">Modus</span><select id="mode" onchange="toggleMode()"><option value="steps" data-t="Nutzer steigern bis zur Grenze">Nutzer steigern bis zur Grenze</option><option value="meetings" data-t="Sitzungen steigern bis zur Grenze">Sitzungen steigern bis zur Grenze</option><option value="fixed" data-t="Feste Last">Feste Last</option></select></label>
   </div>
   <p class="muted" id="presetDescription" style="margin:10px 0 0"></p>
   <div class="grid" style="margin-top:12px">
     <label class="stepOnly"><span data-t="Start: Nutzer pro Sitzung">Start: Nutzer pro Sitzung</span><input id="startUsers" type="number" min="1"></label>
     <label class="stepOnly"><span data-t="Schrittweite">Schrittweite</span><input id="stepUsers" type="number" min="1"></label>
     <label class="stepOnly"><span data-t="Maximum">Maximum</span><input id="maxUsers" type="number" min="1"></label>
-    <label class="fixedOnly"><span data-t="Nutzer pro Sitzung">Nutzer pro Sitzung</span><input id="usersPerMeeting" type="number" min="1"></label>
+    <label class="meetingsOnly"><span data-t="Start: Sitzungen">Start: Sitzungen</span><input id="startMeetings" type="number" min="1"></label>
+    <label class="meetingsOnly"><span data-t="Sitzungen mehr pro Stufe">Sitzungen mehr pro Stufe</span><input id="stepMeetings" type="number" min="1"></label>
+    <label class="sizeOnly"><span data-t="Nutzer pro Sitzung">Nutzer pro Sitzung</span><input id="usersPerMeeting" type="number" min="1"></label>
     <label><span data-t="Beitritte pro Sekunde">Beitritte pro Sekunde</span><input id="joinPerSecond" type="number" min="0.1" step="0.1"></label>
     <label><span data-t="Messdauer pro Stufe (s)">Messdauer pro Stufe (s)</span><input id="holdSeconds" type="number" min="1"></label>
     <label><span data-t="Einschwingzeit (s)">Einschwingzeit (s)</span><input id="settleSeconds" type="number" min="0"></label>
@@ -118,7 +120,7 @@ let token = sessionStorage.getItem('token') || '';
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 const en = {
   'BBB Lasttest':'BBB load test','Sprache':'Language','Anmeldung':'Sign in','Anmelden':'Sign in','Szenario':'Scenario','Vorlage':'Template','Name':'Name','Ziel':'Target','Sitzungen':'Meetings','Modus':'Mode',
-  'Stufen bis zur Grenze':'Steps up to the limit','Feste Last':'Fixed load','Start: Nutzer pro Sitzung':'Start: users per meeting','Schrittweite':'Step size','Maximum':'Maximum','Nutzer pro Sitzung':'Users per meeting',
+  'Nutzer steigern bis zur Grenze':'Add users up to the limit','Sitzungen steigern bis zur Grenze':'Add meetings up to the limit','Start: Sitzungen':'Start: meetings','Sitzungen mehr pro Stufe':'Meetings added per step','Maximum: Sitzungen':'Maximum: meetings','Sitzungen mit je':'meetings with','Nutzern':'users each','Feste Last':'Fixed load','Start: Nutzer pro Sitzung':'Start: users per meeting','Schrittweite':'Step size','Maximum':'Maximum','Nutzer pro Sitzung':'Users per meeting',
   'Beitritte pro Sekunde':'Joins per second','Messdauer pro Stufe (s)':'Measuring time per step (s)','Einschwingzeit (s)':'Settling time (s)','Rollen':'Roles','Anzahl':'Count','Rest auffüllen':'Fill the rest','Moderator':'Moderator',
   'Audio':'Audio','Stumm':'Muted','Kamera':'Camera','Screen':'Screen','Rolle hinzufügen':'Add role','Entfernen':'Remove','Rollenname':'Role name','Standard':'Default','Screensharing':'Screen sharing','keins':'none','nur hören':'listen only','Mikrofon':'Microphone',
   'Grenzwerte, Bot-Ressourcen und Meeting-Parameter':'Limits, bot resources and meeting parameters','Join-Fehler max. %':'Join failures max. %','Join-Dauer P95 max. s':'Join time P95 max. s','Audio-Verlust max. %':'Audio loss max. %','Video-Verlust max. %':'Video loss max. %',
@@ -206,9 +208,11 @@ function addRole(r = { name: T('rolle'), count: 1, audio: 'listen' }) {
   $('roles').append(tr); applyLang();
 }
 function toggleMode() {
-  const fixed = $('mode').value === 'fixed';
-  document.querySelectorAll('.stepOnly').forEach((e) => e.classList.toggle('hidden', fixed));
-  document.querySelectorAll('.fixedOnly').forEach((e) => e.classList.toggle('hidden', !fixed));
+  const mode = $('mode').value;
+  const show = (selector, on) => document.querySelectorAll(selector).forEach((e) => e.classList.toggle('hidden', !on));
+  show('.stepOnly', mode === 'steps'); show('.meetingsOnly', mode === 'meetings'); show('.sizeOnly', mode !== 'steps');
+  $('meetingsLabel').dataset.t = mode === 'meetings' ? 'Maximum: Sitzungen' : 'Sitzungen';
+  $('meetingsLabel').textContent = T($('meetingsLabel').dataset.t);
 }
 function chooseTarget(name, builtin) {
   $('target').querySelectorAll('[data-unknown]').forEach((o) => o.remove());
@@ -222,7 +226,7 @@ function fill(s, builtin) {
   loaded = { scenario: s, shownName: presetName(s) };
   $('name').value = presetName(s); $('meetings').value = s.meetings; $('mode').value = s.load.mode;
   chooseTarget(s.target, builtin);
-  for (const k of ['startUsers','stepUsers','maxUsers','usersPerMeeting','joinPerSecond','holdSeconds','settleSeconds']) $(k).value = s.load[k] ?? '';
+  for (const k of ['startUsers','stepUsers','maxUsers','usersPerMeeting','startMeetings','stepMeetings','joinPerSecond','holdSeconds','settleSeconds']) $(k).value = s.load[k] ?? '';
   for (const k of sloKeys) $(k).value = s.slo[k];
   $('botCpu').value = s.bot.cpu; $('botMemory').value = s.bot.memory; $('botShm').value = s.bot.shmSize;
   $('prometheus').value = JSON.stringify(s.slo.prometheus);
@@ -259,6 +263,7 @@ async function collect() {
   });
   const common = { joinPerSecond: num($('joinPerSecond')), holdSeconds: num($('holdSeconds')), settleSeconds: num($('settleSeconds')) };
   const load = $('mode').value === 'fixed' ? { mode: 'fixed', usersPerMeeting: num($('usersPerMeeting')), ...common }
+    : $('mode').value === 'meetings' ? { mode: 'meetings', usersPerMeeting: num($('usersPerMeeting')), startMeetings: num($('startMeetings')), stepMeetings: num($('stepMeetings')), ...common }
     : { mode: 'steps', startUsers: num($('startUsers')), stepUsers: num($('stepUsers')), maxUsers: num($('maxUsers')), ...common };
   const slo = Object.fromEntries(sloKeys.map((k) => [k, num($(k))]));
   slo.prometheus = JSON.parse($('prometheus').value || '[]');
@@ -273,12 +278,14 @@ async function collect() {
     meeting: { createParams: JSON.parse($('createParams').value || '{}'), ...(presentationUrl ? { presentationUrl } : {}), ...(file ? { presentationFile: file } : {}) } };
 }
 async function act(fn) { try { $('scenarioResult').textContent = await fn(); } catch (e) { $('scenarioResult').textContent = T('Fehler') + ': ' + e.message; } }
+const eachMeeting = (s) => `${T('Sitzungen mit je')} ${s.usersPerMeeting} ${T('Nutzern')}`;
 const preflight = () => act(async () => {
-  const r = await api('/api/preflight', { method: 'POST', body: JSON.stringify(await collect()) });
+  const scenario = await collect();
+  const r = await api('/api/preflight', { method: 'POST', body: JSON.stringify(scenario) });
   return [T(r.ok ? 'Bereit zum Start' : 'Nicht startbar'), ...r.problems,
     `Bots: ${r.need.bots}, CPU: ${r.need.cpu} vCPU, RAM: ${r.need.memoryGiB.toFixed(1)} GiB`,
     ...(r.need.groups.length > 1 ? r.need.groups.map((g) => `  ${g.bots} × ${g.cpu} vCPU, ${g.memory}`) : []),
-    `${T('Stufen')}: ${r.steps.join(' → ')} ${T('Nutzer/Sitzung')}`, ...r.notes].join('\n');
+    `${T('Stufen')}: ${scenario.load.mode === 'meetings' ? `${r.steps.map((s) => s.meetings).join(' → ')} ${eachMeeting(r.steps[0])}` : `${r.steps.map((s) => s.usersPerMeeting).join(' → ')} ${T('Nutzer/Sitzung')}`}`, ...r.notes].join('\n');
 });
 const startRun = () => act(async () => { const r = await api(`/api/runs${$('runSelfTest').checked ? '?selfTest=true' : ''}`, { method: 'POST', body: JSON.stringify(await collect()) }); refresh(); return T('Gestartet') + ': ' + (r.id ?? r.seriesId); });
 const selfTest = () => act(async () => { const r = await api('/api/selftest', { method: 'POST', body: JSON.stringify({ target: $('target').value }) }); refresh(); return T('Selbsttest') + ': ' + r.id; });
@@ -337,8 +344,9 @@ const show = (v) => (typeof v === 'number' ? v.toLocaleString(lang === 'en' ? 'e
 const received = (s, packets, value) => show(s.basis?.bots === 0 || (packets === 0 && value === 0) ? null : value);
 function stepsTable(run) {
   if (!run.steps.length) return '';
-  return `<table><thead><tr>${headers.map((h) => `<th>${esc(T(h))}</th>`).join('')}</tr></thead><tbody>` +
-  run.steps.map((s) => `<tr><td>${esc(s.usersPerMeeting)}</td><td class="${s.verdict}">${esc(T(verdicts[s.verdict]))}</td><td>${show(s.joinFailurePct)}</td><td>${show(s.joinP95Seconds)}</td><td>${received(s, s.audioPackets, s.audioLossPct)}</td><td>${received(s, s.videoPackets, s.videoLossPct)}</td><td>${show(s.jitterP95Ms)}</td><td>${show(s.rttP95Ms)}</td><td>${received(s, s.videoPackets, s.freezesPerMinute)}</td><td>${show(s.botCpuP95Pct)}</td><td>${s.meetingInfo.length < run.scenario.meetings ? '–' : s.meetingInfo.reduce((t,m)=>t+m.participantCount,0) + '/' + s.meetingInfo.reduce((t,m)=>t+m.videoCount,0)}</td><td>${esc(Object.entries(s.mediaPaths).map(([p,n])=>p+': '+n).join(', '))}</td><td>${esc(s.reasons.join('; '))}</td></tr>`).join('') + '</tbody></table>';
+  const grows = run.scenario.load.mode === 'meetings';
+  return `<table><thead><tr>${(grows ? ['Sitzungen', ...headers.slice(1)] : headers).map((h) => `<th>${esc(T(h))}</th>`).join('')}</tr></thead><tbody>` +
+  run.steps.map((s) => `<tr><td>${esc(grows ? s.meetings : s.usersPerMeeting)}</td><td class="${s.verdict}">${esc(T(verdicts[s.verdict]))}</td><td>${show(s.joinFailurePct)}</td><td>${show(s.joinP95Seconds)}</td><td>${received(s, s.audioPackets, s.audioLossPct)}</td><td>${received(s, s.videoPackets, s.videoLossPct)}</td><td>${show(s.jitterP95Ms)}</td><td>${show(s.rttP95Ms)}</td><td>${received(s, s.videoPackets, s.freezesPerMinute)}</td><td>${show(s.botCpuP95Pct)}</td><td>${s.meetingInfo.length < (s.meetings ?? run.scenario.meetings) ? '–' : s.meetingInfo.reduce((t,m)=>t+m.participantCount,0) + '/' + s.meetingInfo.reduce((t,m)=>t+m.videoCount,0)}</td><td>${esc(Object.entries(s.mediaPaths).map(([p,n])=>p+': '+n).join(', '))}</td><td>${esc(s.reasons.join('; '))}</td></tr>`).join('') + '</tbody></table>';
 }
 /** One box per run that stays in place. A stop button that is replaced with every poll loses clicks and focus. */
 const liveBoxes = new Map();
@@ -364,7 +372,7 @@ async function refresh() {
     const box = liveBox(running.id), l = running.live || {};
     setHtml(box.querySelector('strong'), esc(running.kind === 'selftest' ? T('Selbsttest') : presetName(running.scenario)));
     setHtml(box.querySelector('button'), esc(T('Not-Stopp')));
-    setHtml(box.querySelector('.state'), `<p>${esc(T('Phase'))}: ${esc(T(phases[running.phase] ?? running.phase))}${l.stepPhase ? ' · ' + esc(l.stepPhase) : ''}${l.usersPerMeeting ? ` · ${l.usersPerMeeting} ${esc(T('Nutzer/Sitzung'))}` : ''}${l.stepCount ? ` · ${esc(T('Stufe'))} ${(l.currentStep ?? -1) + 1}/${l.stepCount}` : ''}</p>
+    setHtml(box.querySelector('.state'), `<p>${esc(T('Phase'))}: ${esc(T(phases[running.phase] ?? running.phase))}${l.stepPhase ? ' · ' + esc(l.stepPhase) : ''}${l.usersPerMeeting ? ` · ${running.scenario.load.mode === 'meetings' ? `${l.meetings} ${esc(eachMeeting(l))}` : `${l.usersPerMeeting} ${esc(T('Nutzer/Sitzung'))}`}` : ''}${l.stepCount ? ` · ${esc(T('Stufe'))} ${(l.currentStep ?? -1) + 1}/${l.stepCount}` : ''}</p>
       <p>Bots: ${l.registered ?? 0}/${l.expected ?? '?'} ${esc(T('angemeldet'))} · ${esc(Object.entries(l.byState || {}).map(([k,v]) => T(botStates[k] ?? k) + ': ' + v).join(', '))}</p>`);
     setHtml(box.querySelector('.scroll'), stepsTable(running));
     const detail = await api(`/api/runs/${running.id}`).catch(() => null);
@@ -381,7 +389,7 @@ async function refresh() {
   const signature = lang + finished.map((r) => r.id).join();
   if (signature !== lastRuns) {
     lastRuns = signature;
-    $('runs').innerHTML = finished.map((r) => `<div class="runrow"><input type="checkbox" aria-label="${esc(T('Lauf auswählen'))}" ${r.kind === 'selftest' ? 'disabled' : selected.has(r.id) ? 'checked' : ''} onchange="toggleRun('${esc(r.id)}', this.checked)"><details data-id="${esc(r.id)}" ${openRuns.has(r.id) ? 'open' : ''} ontoggle="runToggled(this)"><summary>${esc(new Date(r.createdAt).toLocaleString(lang === 'en' ? 'en-GB' : 'de-DE'))} · ${esc(r.kind === 'selftest' ? T('Selbsttest') : presetName(r.scenario))} · ${esc(r.kind === 'selftest' ? T(r.outcome === 'aborted' ? 'Abgebrochen' : r.selfTest?.ok ? 'bestanden' : 'Fehler') : T(outcomes[r.outcome] ?? r.outcome))}${r.capacityUsers && r.kind !== 'selftest' ? ` · ${esc(T('stabil bis'))} ${r.capacityUsers} ${esc(T('Nutzer/Sitzung'))}` : ''}</summary><div class="runbody"></div></details></div>`).join('') || `<p class="muted">${esc(T('Noch keine Läufe'))}</p>`;
+    $('runs').innerHTML = finished.map((r) => `<div class="runrow"><input type="checkbox" aria-label="${esc(T('Lauf auswählen'))}" ${r.kind === 'selftest' ? 'disabled' : selected.has(r.id) ? 'checked' : ''} onchange="toggleRun('${esc(r.id)}', this.checked)"><details data-id="${esc(r.id)}" ${openRuns.has(r.id) ? 'open' : ''} ontoggle="runToggled(this)"><summary>${esc(new Date(r.createdAt).toLocaleString(lang === 'en' ? 'en-GB' : 'de-DE'))} · ${esc(r.kind === 'selftest' ? T('Selbsttest') : presetName(r.scenario))} · ${esc(r.kind === 'selftest' ? T(r.outcome === 'aborted' ? 'Abgebrochen' : r.selfTest?.ok ? 'bestanden' : 'Fehler') : T(outcomes[r.outcome] ?? r.outcome))}${r.capacityUsers && r.kind !== 'selftest' ? ` · ${esc(T('stabil bis'))} ${r.capacityMeetings ? `${r.capacityMeetings} ${esc(eachMeeting({ usersPerMeeting: r.capacityUsers }))}` : `${r.capacityUsers} ${esc(T('Nutzer/Sitzung'))}`}` : ''}</summary><div class="runbody"></div></details></div>`).join('') || `<p class="muted">${esc(T('Noch keine Läufe'))}</p>`;
   }
   updateCompareButton();
 }

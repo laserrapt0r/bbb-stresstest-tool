@@ -11,13 +11,28 @@ export interface Slot {
   role: Role;
 }
 
-export function usersPerStep(load: Scenario['load']): number[] {
-  if (load.mode === 'fixed') return [load.usersPerMeeting];
-  const steps: number[] = [];
-  for (let n = load.startUsers; n <= load.maxUsers; n += load.stepUsers) steps.push(n);
-  if (steps.at(-1) !== load.maxUsers) steps.push(load.maxUsers);
-  return steps;
+export interface LoadStep {
+  usersPerMeeting: number;
+  meetings: number;
 }
+
+function upTo(start: number, step: number, max: number): number[] {
+  const values: number[] = [];
+  for (let n = start; n <= max; n += step) values.push(n);
+  if (values.at(-1) !== max) values.push(max);
+  return values;
+}
+
+/** Either the meetings grow or their number does. The last step is always the full load. */
+export function loadSteps({ load, meetings }: Pick<Scenario, 'load' | 'meetings'>): LoadStep[] {
+  if (load.mode === 'steps') return upTo(load.startUsers, load.stepUsers, load.maxUsers).map((usersPerMeeting) => ({ usersPerMeeting, meetings }));
+  const { usersPerMeeting } = load;
+  if (load.mode === 'fixed') return [{ usersPerMeeting, meetings }];
+  return upTo(load.startMeetings, load.stepMeetings, meetings).map((n) => ({ usersPerMeeting, meetings: n }));
+}
+
+/** Users in one meeting at full load. */
+export const fullMeeting = (s: Scenario): number => loadSteps(s).at(-1)!.usersPerMeeting;
 
 /** About 220 bytes each, kept in memory until the end of a step. The chart gives the controller 512 MiB, half of it as heap. */
 const MAX_SAMPLES_PER_STEP = 500_000;
@@ -30,9 +45,8 @@ export function validatePlan(s: Scenario): string[] {
   if (s.slo.prometheus.some((r) => r.max < 0)) errors.push(t('plan.negativeRule'));
   const fixed = s.roles.reduce((sum, r) => sum + (r.count ?? 0), 0);
   const fills = s.roles.filter((r) => r.fill).length;
-  const steps = usersPerStep(s.load);
-  const first = steps[0] ?? 0;
-  const last = steps.at(-1) ?? 0;
+  const first = loadSteps(s)[0]!.usersPerMeeting;
+  const last = fullMeeting(s);
 
   const bots = last * s.meetings;
   if ((bots * s.load.holdSeconds) / SAMPLE_SECONDS > MAX_SAMPLES_PER_STEP) {
@@ -46,6 +60,7 @@ export function validatePlan(s: Scenario): string[] {
   if (s.load.mode === 'steps' && s.load.startUsers > s.load.maxUsers) {
     errors.push(t('plan.startMax'));
   }
+  if (s.load.mode === 'meetings' && s.load.startMeetings > s.meetings) errors.push(t('plan.startMeetings'));
   // BBB has one presenter per meeting, and only the presenter can share the screen.
   const screens = s.roles.filter((r) => r.screenshare);
   if (screens.length > 1 || screens.some((r) => r.fill || (r.count ?? 0) > 1)) errors.push(t('plan.oneScreen'));
@@ -54,8 +69,8 @@ export function validatePlan(s: Scenario): string[] {
 
 /** Fixed roles come first: the fill role takes the rest. Among them the presenter is the first moderator in the room. */
 export function buildSlots(s: Scenario): Slot[] {
-  const steps = usersPerStep(s.load);
-  const maxUsers = steps.at(-1) ?? 0;
+  const steps = loadSteps(s);
+  const maxUsers = fullMeeting(s);
   const ordered = [...s.roles].sort((a, b) => {
     if (Boolean(a.fill) !== Boolean(b.fill)) return a.fill ? 1 : -1;
     if (a.screenshare !== b.screenshare) return a.screenshare ? -1 : 1;
@@ -71,7 +86,7 @@ export function buildSlots(s: Scenario): Slot[] {
   const slots: Slot[] = [];
   for (let meeting = 0; meeting < s.meetings; meeting++) {
     seats.forEach((role, seat) => {
-      const step = steps.findIndex((users) => seat < users);
+      const step = steps.findIndex((l) => seat < l.usersPerMeeting && meeting < l.meetings);
       slots.push({ id: slots.length, meeting, seat, step, role });
     });
   }
@@ -106,7 +121,7 @@ const sameSize = (a: { cpu: string; memory: string }, b: { cpu: string; memory: 
 
 /** The order only depends on the scenario, so the index identifies a group in the controller and in its bots. */
 export function botGroups(s: Scenario): BotGroup[] {
-  const maxUsers = usersPerStep(s.load).at(-1) ?? 0;
+  const maxUsers = fullMeeting(s);
   const fixed = s.roles.reduce((sum, r) => sum + (r.count ?? 0), 0);
   const groups: BotGroup[] = [];
   for (const role of s.roles) {
@@ -128,13 +143,13 @@ export function groupOf(s: Scenario, groups: BotGroup[], role: Role): number {
 /** Users of a role in one full meeting. */
 export function usersOfRole(s: Scenario, role: Role): number {
   if (!role.fill) return role.count ?? 0;
-  return Math.max(0, (usersPerStep(s.load).at(-1) ?? 0) - s.roles.reduce((sum, r) => sum + (r.count ?? 0), 0));
+  return Math.max(0, fullMeeting(s) - s.roles.reduce((sum, r) => sum + (r.count ?? 0), 0));
 }
 
 export function resourceNeed(s: Scenario) {
   const groups = botGroups(s);
   return {
-    bots: (usersPerStep(s.load).at(-1) ?? 0) * s.meetings,
+    bots: fullMeeting(s) * s.meetings,
     cpu: groups.reduce((sum, g) => sum + g.bots * parseCpu(g.cpu), 0),
     memoryBytes: groups.reduce((sum, g) => sum + g.bots * parseBytes(g.memory), 0),
     groups,

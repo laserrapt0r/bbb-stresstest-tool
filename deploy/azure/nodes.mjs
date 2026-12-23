@@ -3,7 +3,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { botGroups, parseBytes, parseCpu, usersPerStep } from '../../dist/shared/plan.js';
+import { botGroups, fullMeeting, loadSteps, parseBytes, parseCpu } from '../../dist/shared/plan.js';
 import { scenarioSchema } from '../../dist/shared/scenario.js';
 
 const GiB = 1024 ** 3;
@@ -73,9 +73,8 @@ export function planNodes(scenario, vmSize = 'auto') {
 
 /** Expected duration without errors. */
 export function plannedMinutes(s) {
-  const steps = usersPerStep(s.load);
-  const joins = (steps.at(-1) * s.meetings) / s.load.joinPerSecond;
-  return Math.ceil((steps.length * (s.load.holdSeconds + s.load.settleSeconds + 60) + joins) / 60);
+  const joins = (fullMeeting(s) * s.meetings) / s.load.joinPerSecond;
+  return Math.ceil((loadSteps(s).length * (s.load.holdSeconds + s.load.settleSeconds + 60) + joins) / 60);
 }
 
 /** Pay-as-you-go price per hour for Linux, without tax. */

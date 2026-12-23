@@ -110,7 +110,16 @@
       "uid": "${datasource}"
      },
      "expr": "max(bbb_stress_users_per_meeting{run=~\"$run\"})",
-     "legendFormat": ""
+     "legendFormat": "users per meeting"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${datasource}"
+     },
+     "expr": "max(bbb_stress_meetings{run=~\"$run\"})",
+     "legendFormat": "meetings"
     }
    ]
   },
@@ -153,7 +162,16 @@
       "uid": "${datasource}"
      },
      "expr": "max(bbb_stress_stable_users{run=~\"$run\"})",
-     "legendFormat": ""
+     "legendFormat": "users per meeting"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${datasource}"
+     },
+     "expr": "max(bbb_stress_stable_meetings{run=~\"$run\"})",
+     "legendFormat": "meetings"
     }
    ]
   },

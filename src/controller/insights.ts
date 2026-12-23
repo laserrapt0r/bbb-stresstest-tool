@@ -3,6 +3,13 @@ import { tr } from '../shared/i18n.js';
 import { shownQuality } from '../shared/evaluate.js';
 import type { RunRecord, StepRecord } from './runner.js';
 
+/** What grows from step to step: the users per meeting or the number of meetings. */
+export const growsMeetings = (run: RunRecord): boolean => run.scenario.load.mode === 'meetings';
+export const loadOf = (run: RunRecord, step: StepRecord): number => (growsMeetings(run) ? step.meetings ?? run.scenario.meetings : step.usersPerMeeting);
+export const stableLoad = (run: RunRecord): number | undefined => (growsMeetings(run) ? run.capacityMeetings : run.capacityUsers);
+/** Some texts exist twice, once for each kind of load. */
+export const loadKey = (run: RunRecord, key: string): string => (growsMeetings(run) ? `${key}.meetings` : key);
+
 export interface Metric {
   /** i18n key, or the plain name of a Prometheus rule. */
   key: string;
@@ -114,30 +121,31 @@ export function headline(run: RunRecord, language: Language): Headline {
   const stable = run.steps.filter((s) => s.verdict === 'pass').at(-1);
   const last = run.steps.at(-1);
   const lines: string[] = [];
-  const total = (s: StepRecord) => (run.scenario.meetings > 1 ? say('total', { meetings: run.scenario.meetings, total: s.totalUsers }) : '');
+  const at = (key: string, s: StepRecord, vars: Record<string, string | number> = {}) => say(loadKey(run, key), { load: loadOf(run, s), size: s.usersPerMeeting, ...vars });
+  const total = (s: StepRecord) => (run.scenario.meetings > 1 ? at('total', s, { meetings: run.scenario.meetings, total: s.totalUsers }) : '');
 
-  if (last?.verdict === 'fail') lines.push(say('broke', { users: last.usersPerMeeting, reasons: describe(run, last, false, language) }));
-  if (last?.verdict === 'invalid') lines.push(say('voided', { users: last.usersPerMeeting, reasons: describe(run, last, true, language) }));
+  if (last?.verdict === 'fail') lines.push(at('broke', last, { reasons: describe(run, last, false, language) }));
+  if (last?.verdict === 'invalid') lines.push(at('voided', last, { reasons: describe(run, last, true, language) }));
   if (stable) {
     const [tightest] = rankMetrics(run, stable);
     if (tightest && tightest.used > 0) {
-      lines.push(say('tightest', {
-        users: stable.usersPerMeeting, name: metricName(tightest.metric, language), value: withUnit(tightest.value, tightest.metric, language),
+      lines.push(at('tightest', stable, {
+        name: metricName(tightest.metric, language), value: withUnit(tightest.value, tightest.metric, language),
         percent: Math.round(tightest.used * 100), limit: withUnit(tightest.limit, tightest.metric, language),
       }));
     }
   }
 
   if (run.outcome === 'completed' && stable) {
-    return { tone: 'good', title: say('completed', { users: stable.usersPerMeeting }) + total(stable), lines };
+    return { tone: 'good', title: at('completed', stable) + total(stable), lines };
   }
   if (run.outcome === 'limit-found') {
     return stable
-      ? { tone: 'limit', title: say('limit', { users: stable.usersPerMeeting }) + total(stable), lines }
-      : { tone: 'limit', title: say('tooMuch', { users: last?.usersPerMeeting ?? 0 }), lines };
+      ? { tone: 'limit', title: at('limit', stable) + total(stable), lines }
+      : { tone: 'limit', title: last ? at('tooMuch', last) : '', lines };
   }
   if (!run.outcome) return { tone: 'unclear', title: say('running'), lines };
-  if (stable) lines.unshift(say('validUntil', { users: stable.usersPerMeeting }) + total(stable));
+  if (stable) lines.unshift(at('validUntil', stable) + total(stable));
   return { tone: 'unclear', title: say(run.outcome === 'invalid' ? 'invalid' : run.outcome === 'aborted' ? 'aborted' : 'error'), lines };
 }
 
@@ -169,8 +177,8 @@ export function reliability(run: RunRecord, language: Language): Note[] {
 
   const failed = steps.find((s) => s.verdict === 'fail');
   const stable = steps.filter((s) => s.verdict === 'pass').at(-1);
-  if (failed && stable) add(true, 'between', { from: stable.usersPerMeeting, to: failed.usersPerMeeting });
-  else if (failed) add(false, 'below', { to: failed.usersPerMeeting });
+  if (failed && stable) add(true, loadKey(run, 'between'), { from: loadOf(run, stable), to: loadOf(run, failed) });
+  else if (failed) add(false, loadKey(run, 'below'), { to: loadOf(run, failed) });
   else if (run.outcome === 'completed') add(true, 'atLeast');
 
   const joins = Math.min(...steps.map((s) => s.basis?.joins || Infinity));
@@ -188,8 +196,8 @@ export function repeatability(runs: RunRecord[], language: Language): string | u
   const [first] = runs;
   const load = (r: RunRecord) => JSON.stringify([r.scenario.name, r.scenario.target, r.scenario.meetings, r.scenario.meeting, r.scenario.roles, r.scenario.load, r.scenario.slo, r.scenario.bot]);
   if (!first || runs.length < 2 || runs.some((r) => load(r) !== load(first))) return undefined;
-  const valid = runs.filter((r) => r.outcome === 'completed' || r.outcome === 'limit-found').map((r) => r.capacityUsers ?? 0);
+  const valid = runs.filter((r) => r.outcome === 'completed' || r.outcome === 'limit-found').map((r) => stableLoad(r) ?? 0);
   if (valid.length < 2) return undefined;
   const [min, max] = [Math.min(...valid), Math.max(...valid)];
-  return tr(language, min === max ? 'insight.repeatSame' : 'insight.repeatSpread', { runs: valid.length, min, max });
+  return tr(language, loadKey(first, min === max ? 'insight.repeatSame' : 'insight.repeatSpread'), { runs: valid.length, min, max });
 }

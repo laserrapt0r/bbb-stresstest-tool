@@ -74,6 +74,8 @@ gh workflow run azure-load-test.yml -f scenario=small-check.yaml
 | `lecture-1500-listeners.yaml` | 1501 | 52 × 32 vCPU | 1668 | 40 min | 130 € |
 | `lecture-1750-listeners.yaml` | 1751 | 61 × 32 vCPU | 1956 | 47 min | 167 € |
 | `lecture-2000-listeners.yaml` | 2001 | 69 × 32 vCPU | 2212 | 53 min | 202 € |
+| `meetings-seminars-20.yaml` | 500 | 27 × 32 vCPU | 868 | 27 min | 54 € |
+| `meetings-teams-10.yaml` | 300 | 15 × 32 vCPU | 484 | 30 min | 32 € |
 | `multiple-meetings-fixed.yaml` | 300 | 9 × 32 vCPU | 292 | 24 min | 18 € |
 | `panel-5-cameras-500-listeners.yaml` | 505 | 13 × 32 vCPU | 420 | 27 min | 28 € |
 | `screenshare-all-cameras.yaml` | 50 | 4 × 32 vCPU | 132 | 47 min | 11 € |

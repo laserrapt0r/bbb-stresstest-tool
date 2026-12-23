@@ -62,6 +62,7 @@ export const scenarioSchema = z.strictObject({
   nameEn: z.string().max(100).optional(),
   descriptionEn: z.string().max(1000).optional(),
   target: z.string().min(1),
+  /** With the load mode `meetings` this is the highest step. */
   meetings: z.number().int().positive().max(1000).default(1),
   meeting: z
     .strictObject({
@@ -87,6 +88,16 @@ export const scenarioSchema = z.strictObject({
       startUsers: users,
       stepUsers: users,
       maxUsers: users,
+      joinPerSecond: z.number().positive().default(1),
+      holdSeconds: z.number().int().positive().default(180),
+      settleSeconds: z.number().int().min(0).default(30),
+    }),
+    /** Meetings of one size, more of them with each step, up to `meetings`. */
+    z.strictObject({
+      mode: z.literal('meetings'),
+      usersPerMeeting: users,
+      startMeetings: z.number().int().positive().max(1000),
+      stepMeetings: z.number().int().positive().max(1000),
       joinPerSecond: z.number().positive().default(1),
       holdSeconds: z.number().int().positive().default(180),
       settleSeconds: z.number().int().min(0).default(30),

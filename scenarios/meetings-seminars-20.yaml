@@ -1,0 +1,13 @@
+name: Viele Seminare mit je 20 Nutzern
+nameEn: Many seminars with 20 users each
+description: Wie viele Seminare laufen gleichzeitig? Je ein geteilter Bildschirm, 5 Kameras und 15 Zuhörer. Jede Stufe bringt 5 Sitzungen dazu, bis 25.
+descriptionEn: How many seminars run at the same time? Each has a shared screen, 5 cameras and 15 listeners. Each step adds 5 meetings, up to 25.
+target: testserver
+meetings: 25
+roles:
+  - { name: teacher, count: 1, moderator: true, audio: microphone, webcam: true, screenshare: true, cpu: "3", memory: 2Gi }
+  - { name: speaker, count: 1, audio: microphone, webcam: true }
+  - { name: camera, count: 3, audio: microphone, muted: true, webcam: true }
+  - { name: listener, fill: true, audio: listen }
+load: { mode: meetings, usersPerMeeting: 20, startMeetings: 5, stepMeetings: 5, joinPerSecond: 2, holdSeconds: 180, settleSeconds: 30 }
+bot: { cpu: 1500m, memory: 1Gi }

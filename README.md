@@ -45,6 +45,7 @@ come from the server, and `language` (`de` or `en`, default `en`) in the configu
 | Field | Meaning |
 |---|---|
 | `load.mode: steps` | Raises the user count step by step and stops at the first violated limit |
+| `load.mode: meetings` | Adds meetings of the same size step by step, see below |
 | `load.mode: fixed` | Holds a fixed load for the measuring time |
 | `meeting.createParams` | Parameters for `/create`, e.g. `audioBridge`, `cameraBridge`, `screenShareBridge` in v4 |
 | `meeting.presentationFile` | File sent along when creating the meeting (name and Base64, a file picker in the UI) |
@@ -55,6 +56,21 @@ come from the server, and `language` (`de` or `en`, default `en`) in the configu
 | `roles[].cpu`, `roles[].memory` | Bot size of this role, e.g. for smaller listeners. Without a value, `bot` applies |
 | `slo` | Limits per step, optionally with Prometheus queries |
 | `bot` | CPU, RAM and `/dev/shm` per bot, the default for all roles |
+
+### How many meetings at the same time?
+
+`load.mode: meetings` tells how many meetings of one size the server carries at the same time. Here, `meetings` is the maximum:
+
+```yaml
+meetings: 30
+load: { mode: meetings, usersPerMeeting: 10, startMeetings: 5, stepMeetings: 5, joinPerSecond: 2, holdSeconds: 180 }
+```
+
+The run measures 5, 10, 15 up to 30 meetings and ends at the first violated limit. The result reads, for example, "Stable up to
+20 meetings with 10 users each". Each step creates its own meetings. If BBB can no longer do that under load, this counts
+as the limit as well. Templates: `meetings-teams-10.yaml` and `meetings-seminars-20.yaml`.
+
+All bots start before the first step. The cluster therefore needs room for the maximum from the beginning, here 300 bots.
 
 ### Result of a step
 
@@ -73,7 +89,8 @@ Four rules keep a problem from disappearing in the average:
   `slo.maxAffectedPct` (default 5 %) violate the limit.
 - **Senders:** If the presenter is missing, the step does not pass. If the presenter is overloaded, the step is invalid, even if
   all listeners run smoothly. The same applies to cameras and speakers as long as there are at most five per meeting. With more,
-  a single one carries little weight and counts like any other bot.
+  a single one carries little weight and counts like any other bot. The same holds with so many meetings that even the loss of a
+  whole one would stay within `slo.maxNoMediaPct`, so from 50 on.
 - **Participant count:** Differences to the BBB API are only tolerated within `slo.maxJoinFailurePct`.
 
 A join lasts until all media of the role are connected. 95 % of the joins have to finish within `slo.maxJoinP95Seconds`
@@ -147,6 +164,7 @@ values exist while a run is active and for 30 seconds after it.
 |---|---|
 | `bbb_stress_users_per_meeting` | Current load step |
 | `bbb_stress_stable_users` | Highest step that passed |
+| `bbb_stress_meetings`, `bbb_stress_stable_meetings` | The same for the number of meetings |
 | `bbb_stress_bots{state}` | Bots by state |
 | `bbb_stress_audio_loss_percent`, `bbb_stress_video_loss_percent` | Packet loss |
 | `bbb_stress_jitter_p95_milliseconds`, `bbb_stress_rtt_p95_milliseconds` | Jitter and round trip time |

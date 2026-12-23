@@ -1,0 +1,12 @@
+name: Viele Teambesprechungen mit je 10 Nutzern
+nameEn: Many team meetings with 10 users each
+description: Wie viele kleine Besprechungen laufen gleichzeitig? Alle mit Kamera, zwei reden. Jede Stufe bringt 5 Sitzungen dazu, bis 30.
+descriptionEn: How many small meetings run at the same time? Everybody has a camera, two talk. Each step adds 5 meetings, up to 30.
+target: testserver
+meetings: 30
+roles:
+  - { name: host, count: 1, moderator: true, audio: microphone, webcam: true }
+  - { name: speaker, count: 1, audio: microphone, webcam: true }
+  - { name: member, fill: true, audio: microphone, muted: true, webcam: true }
+load: { mode: meetings, usersPerMeeting: 10, startMeetings: 5, stepMeetings: 5, joinPerSecond: 2, holdSeconds: 180, settleSeconds: 30 }
+bot: { cpu: 1500m, memory: 1Gi }

@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { BbbClient, encodeQuery, signQuery, type MeetingInfo, type PresentationSource } from '../shared/bbbApi.js';
 import { evaluateStep, shownQuality, type StepResult, type TimelinePoint } from '../shared/evaluate.js';
 import { t } from '../shared/i18n.js';
-import { botGroups, buildSlots, groupOf, usersPerStep, type BotGroup, type Slot } from '../shared/plan.js';
+import { botGroups, buildSlots, fullMeeting, groupOf, loadSteps, type BotGroup, type LoadStep, type Slot } from '../shared/plan.js';
 import type { Assignment, BotCommand, BotNetwork, BotSample, BotState, Heartbeat } from '../shared/protocol.js';
 import { JOIN_LIMIT_SECONDS } from '../shared/protocol.js';
 import type { Scenario } from '../shared/scenario.js';
@@ -19,6 +19,8 @@ export interface StepRecord extends StepResult {
   /** Values of the Prometheus rules at the end of the step. */
   serverMetrics?: { name: string; value: number; max: number }[];
   usersPerMeeting: number;
+  /** Missing in records of older versions, where every step had all meetings. */
+  meetings?: number;
   totalUsers: number;
   meetingInfo: MeetingInfo[];
   startedAt: string;
@@ -46,6 +48,8 @@ export interface RunRecord {
   message?: string;
   /** Highest users per meeting whose step passed. */
   capacityUsers?: number;
+  /** Only with the load mode `meetings`: the highest number of meetings that passed. */
+  capacityMeetings?: number;
   steps: StepRecord[];
   timeline?: TimelinePoint[];
   log: { at: string; text: string }[];
@@ -79,6 +83,7 @@ export interface LiveStatus {
   currentStep?: number;
   stepCount: number;
   usersPerMeeting?: number;
+  meetings?: number;
   stepPhase?: string;
   /** Rolling values of the last minute, for the metrics endpoint. */
   quality?: StepResult;
@@ -111,13 +116,15 @@ export class Run {
   /** Thousands of waiting bots asking every second would keep the controller busy. */
   private readonly waitMs: number;
   private abortRequested = false;
+  /** Meetings that exist by now. */
+  private meetings = 0;
   /** Meetings whose creation or end BBB did not confirm. */
   private readonly unconfirmed = new Set<number>();
   private readonly moderatorPw = randomBytes(8).toString('hex');
   private readonly attendeePw = randomBytes(8).toString('hex');
   private readonly bbb: BbbClient;
   private readonly fullScenario: Scenario;
-  private live: { step?: number; users?: number; phase?: string } = {};
+  private live: { step?: number; load?: LoadStep; phase?: string } = {};
 
   constructor(
     scenario: Scenario,
@@ -211,9 +218,9 @@ export class Run {
       registered: this.bots.size,
       expected: this.slots.length,
       byState,
-      stepCount: usersPerStep(this.record.scenario.load).length,
+      stepCount: loadSteps(this.record.scenario).length,
       ...(this.live.step !== undefined ? { currentStep: this.live.step } : {}),
-      ...(this.live.users !== undefined ? { usersPerMeeting: this.live.users } : {}),
+      ...this.live.load,
       ...(this.live.phase !== undefined ? { stepPhase: this.live.phase } : {}),
       ...(quality ? { quality } : {}),
     };
@@ -384,32 +391,55 @@ export class Run {
     this.log(t('run.ready'));
   }
 
-  private async createMeetings(): Promise<void> {
+  /** Creates the meetings that are missing for the next step and returns how many BBB refused. */
+  private async createMeetings(count: number): Promise<number> {
+    const from = this.meetings;
+    let failed = 0;
+    while (this.meetings < count) {
+      const m = this.meetings++;
+      for (let attempt = 1; ; attempt++) {
+        this.checkAbort();
+        try {
+          await this.createMeeting(m);
+          break;
+        } catch (err) {
+          // Without any load before, this is a wrong setting or an unreachable server and no limit.
+          if (from === 0) throw err;
+          if (attempt === 2) {
+            failed++;
+            this.log(t('run.createFailed', { number: m + 1, error: describeError(err) }));
+            break;
+          }
+          await this.pause(2000);
+        }
+      }
+    }
+    if (count > from) this.log(t('run.meetingsCreated', { count: count - from - failed }));
+    return failed;
+  }
+
+  private async createMeeting(m: number): Promise<void> {
     const scenario = this.fullScenario;
     const maxMinutes = Math.ceil(maxRunSeconds(scenario) / 60);
-    for (let m = 0; m < scenario.meetings; m++) {
-      this.checkAbort();
-      this.unconfirmed.add(m);
-      await this.bbb.create(
-        {
-          name: t('run.meetingName', { name: scenario.name, number: m + 1 }),
-          meetingID: this.meetingId(m),
-          moderatorPW: this.moderatorPw,
-          attendeePW: this.attendeePw,
-          record: 'false',
-          // The server ends the meeting even if the controller dies.
-          duration: String(maxMinutes),
-          // By default BBB removes a meeting that nobody joined for 5 minutes. With many meetings, the last ones wait longer.
-          meetingExpireIfNoUserJoinedInMinutes: String(maxMinutes),
-          // The bots unmute those who talk. A server that joins them unmuted would let muted roles talk as well.
-          muteOnStart: 'true',
-          ...scenario.meeting.createParams,
-        },
-        presentationOf(scenario),
-      );
-      this.unconfirmed.delete(m);
-    }
-    this.log(t('run.meetingsCreated', { count: scenario.meetings }));
+    this.unconfirmed.add(m);
+    await this.bbb.create(
+      {
+        name: t('run.meetingName', { name: scenario.name, number: m + 1 }),
+        meetingID: this.meetingId(m),
+        moderatorPW: this.moderatorPw,
+        attendeePW: this.attendeePw,
+        record: 'false',
+        // The server ends the meeting even if the controller dies.
+        duration: String(maxMinutes),
+        // By default BBB removes a meeting that nobody joined for 5 minutes. With many meetings, the last ones wait longer.
+        meetingExpireIfNoUserJoinedInMinutes: String(maxMinutes),
+        // The bots unmute those who talk. A server that joins them unmuted would let muted roles talk as well.
+        muteOnStart: 'true',
+        ...scenario.meeting.createParams,
+      },
+      presentationOf(scenario),
+    );
+    this.unconfirmed.delete(m);
   }
 
   private async activateStep(step: number): Promise<void> {
@@ -530,18 +560,20 @@ export class Run {
       }
     };
     // In small groups: one after the other, a hanging server would block for minutes per meeting.
-    const { meetings } = this.record.scenario;
+    const { meetings } = this;
     for (let from = 0; from < meetings; from += PARALLEL_CALLS) {
       await Promise.all(Array.from({ length: Math.min(PARALLEL_CALLS, meetings - from) }, (_, i) => ask(from + i)));
     }
     return infos;
   }
 
-  private async runStep(step: number, users: number): Promise<StepRecord> {
-    const { load, slo, meetings } = this.record.scenario;
+  private async runStep(step: number, stepLoad: LoadStep): Promise<StepRecord> {
+    const { load, slo } = this.record.scenario;
+    const { usersPerMeeting: users, meetings } = stepLoad;
     const startedAt = new Date().toISOString();
-    this.live = { step, users, phase: t('phase.join') };
-    this.log(t('run.step', { step: step + 1, users }));
+    this.live = { step, load: stepLoad, phase: t('phase.join') };
+    this.log(t(load.mode === 'meetings' ? 'run.step.meetings' : 'run.step', { step: step + 1, users, meetings }));
+    const notCreated = await this.createMeetings(meetings);
     await this.activateStep(step);
     await this.waitForJoins(step);
 
@@ -566,7 +598,7 @@ export class Run {
     const meetingInfo = await this.meetingInfos();
     const seats = this.slots.filter((s) => s.step <= step);
     const serverMetrics = await this.prometheusValues();
-    const sends = criticalSender(seats);
+    const sends = criticalSender(seats, slo.maxNoMediaPct);
     // Broken bots are judged on their own. They say nothing about the joins or the counts of BBB.
     // The same goes for a replacement that came too late: for the measurement, or for the presenter role, which somebody else has by then.
     const tooLate = (b: (typeof active)[number]) => b.state === 'idle' || b.state === 'joining' || b.state === 'stopped'
@@ -583,7 +615,10 @@ export class Run {
     // Those that left while BBB was answering may be missing in its counts.
     const left = joined.filter((b) => this.bots.get(b.botId)?.state !== 'joined');
     const newBots = healthy.filter((b) => b.slot?.step === step);
-    const receivers = joined.map((b) => ({ botId: b.botId, ...expectedMedia(b.slot!, seats, this.record.scenario) }));
+    // Nobody can receive what a broken bot does not send.
+    const missing = new Set(gone);
+    const sending = seats.filter((s) => !missing.has(s));
+    const receivers = joined.map((b) => ({ botId: b.botId, ...expectedMedia(b.slot!, sending, this.record.scenario) }));
     const result = evaluateStep(
       {
         expectedBots: users * meetings,
@@ -606,7 +641,8 @@ export class Run {
         missingSenders: notIn.filter((b) => sends(b.slot!)).map((b) => b.slot!.role.name),
         generatorFaults: gone.length,
         senderFaults: gone.filter(sends).length,
-        bbbNoAnswer: meetings - meetingInfo.length,
+        bbbNoAnswer: Math.max(0, meetings - meetingInfo.length - notCreated),
+        notCreated,
         ...(meetingInfo.length === meetings
           ? {
               bbb: {
@@ -628,7 +664,7 @@ export class Run {
     return {
       ...result,
       ...(serverMetrics.length ? { serverMetrics } : {}),
-      usersPerMeeting: users,
+      ...stepLoad,
       totalUsers: users * meetings,
       meetingInfo,
       startedAt,
@@ -660,11 +696,10 @@ export class Run {
         maxSeconds: Math.ceil(maxRunSeconds(scenario) + this.opts.botStartTimeoutSeconds),
       });
       await this.waitForBots();
-      await this.createMeetings();
       this.record.phase = 'running';
 
-      for (const [step, users] of usersPerStep(scenario.load).entries()) {
-        const record = await this.runStep(step, users);
+      for (const [step, load] of loadSteps(scenario).entries()) {
+        const record = await this.runStep(step, load);
         this.record.steps.push(record);
         await this.save();
         const verdict = `${record.verdict}${record.reasons.length ? ` (${record.reasons.join('; ')})` : ''}`;
@@ -678,7 +713,8 @@ export class Run {
           outcome = 'limit-found';
           break;
         }
-        this.record.capacityUsers = users;
+        this.record.capacityUsers = load.usersPerMeeting;
+        if (scenario.load.mode === 'meetings') this.record.capacityMeetings = load.meetings;
       }
     } catch (err) {
       if (err instanceof AbortError) {
@@ -714,7 +750,7 @@ export class Run {
     this.collecting = false;
     this.recordTimeline();
     // In parallel: with an unreachable server, each call takes until its timeout.
-    await this.endMeetings(Array.from({ length: this.record.scenario.meetings }, (_, m) => m));
+    await this.endMeetings(Array.from({ length: this.meetings }, (_, m) => m));
     // Bots pick up the stop with their next heartbeat, then the job gets removed.
     await sleep(7000);
     await this.backend.stop(this.id, this.record.scenario).catch((err) => this.log(t('run.botsNotRemoved', { error: String(err) })));
@@ -731,8 +767,12 @@ class AbortError extends Error {}
 
 const FEW_SENDERS = 5;
 
-/** Nobody can replace the presenter or one of few speakers or cameras. One of a hundred cameras falls under the usual tolerances. */
-export function criticalSender(seats: Slot[]): (s: Slot) => boolean {
+/**
+ * Nobody can replace the presenter or one of few speakers or cameras. One of a hundred cameras falls under the usual tolerances.
+ * The same goes for the senders of one meeting among so many that even its complete loss would be tolerated.
+ */
+export function criticalSender(seats: Slot[], toleratedPct = 0): (s: Slot) => boolean {
+  if (100 / new Set(seats.map((s) => s.meeting)).size <= toleratedPct) return () => false;
   const speaks = (s: Slot) => s.role.audio === 'microphone' && !s.role.muted;
   const count = new Map<string, number>();
   for (const s of seats) {
@@ -780,12 +820,11 @@ function errorText(err: unknown): string {
 const MAX_TIMELINE_POINTS = 200;
 
 function plannedSeconds(s: Scenario): number {
-  const steps = usersPerStep(s.load);
-  return steps.length * (s.load.holdSeconds + s.load.settleSeconds + 30) + ((steps.at(-1) ?? 0) * s.meetings) / s.load.joinPerSecond;
+  return loadSteps(s).length * (s.load.holdSeconds + s.load.settleSeconds + 30) + (fullMeeting(s) * s.meetings) / s.load.joinPerSecond;
 }
 
 export function maxRunSeconds(s: Scenario): number {
-  const steps = usersPerStep(s.load).length;
+  const steps = loadSteps(s).length;
   const perStep = s.load.holdSeconds + s.load.settleSeconds + JOIN_TIMEOUT_MS / 1000;
-  return steps * perStep + (usersPerStep(s.load).at(-1) ?? 0) * s.meetings / s.load.joinPerSecond + JOIN_TIMEOUT_MS / 1000 + MAX_RUN_EXTRA_SECONDS;
+  return steps * perStep + fullMeeting(s) * s.meetings / s.load.joinPerSecond + JOIN_TIMEOUT_MS / 1000 + MAX_RUN_EXTRA_SECONDS;
 }

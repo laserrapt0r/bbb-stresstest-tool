@@ -351,3 +351,33 @@ test('A stop while the start waits for free resources aborts the series', async 
   await done;
   assert.equal(series.record.state, 'aborted');
 });
+
+test('Growing number of meetings: report, comparison and metrics count meetings', () => {
+  const load = { mode: 'meetings' as const, usersPerMeeting: 10, startMeetings: 5, stepMeetings: 5, joinPerSecond: 1, holdSeconds: 180, settleSeconds: 30 };
+  const at = (meetings: number, over = {}) => step(10, { meetings, totalUsers: meetings * 10, ...over });
+  const growing = run({
+    scenario: { ...scenario, meetings: 30, load }, capacityUsers: 10, capacityMeetings: 10,
+    steps: [at(5), at(10), at(15, { verdict: 'fail', freezesPerMinute: 9, reasons: ['Freezes/min: 9 > 3'] })],
+  });
+  const found = headline(growing, 'en');
+  assert.equal(found.title, 'Stable up to 10 meetings with 10 users each (100 in total)');
+  assert.match(found.lines[0]!, /Limit at 15 meetings/);
+  assert.match(headline(growing, 'de').title, /^Stabil bis 10 Sitzungen mit je 10 Nutzern/);
+  assert.match(reliability(growing, 'en').map((n) => n.text).join(' '), /between 10 and 15 meetings/);
+  assert.match(repeatability([growing, { ...growing, id: 'r2', capacityMeetings: 5 }], 'en')!, /5 to 10 stable meetings/);
+  assert.deepEqual(buildCharts([growing], 'en')[0]!.series[0]!.points.map((p) => p.x), [5, 10, 15]);
+  // Only the total of users fits both kinds of load.
+  const mixed = buildCharts([growing, run()], 'en')[0]!;
+  assert.equal(mixed.xLabel, 'users in total');
+  assert.deepEqual(mixed.series[0]!.points.map((p) => p.x), [50, 100, 150]);
+  const compared = renderCompareReport([growing, run()], 'en');
+  assert.match(compared, /10 × 10/);
+  assert.match(compared, /1 × 20/);
+  assert.match(renderRunReport(growing, 'en'), /5 to 30 meetings with 10 users each in steps of 5/);
+  assert.doesNotMatch(renderRunReport(growing, 'de').split('<main')[1]!.split('<script>')[0]!, /\{\w+\}|insight\.|report\./);
+  assert.match(renderCsv(growing).split('\n')[2]!, /"10"$/);
+  const status = { registered: 1, expected: 1, byState: {}, stepCount: 3, usersPerMeeting: 10, meetings: 15 };
+  const text = renderMetrics([{ id: 'r', status: () => status, record: growing } as unknown as Run]);
+  assert.match(text, /bbb_stress_meetings\{.*\} 15/);
+  assert.match(text, /bbb_stress_stable_meetings\{.*\} 10/);
+});

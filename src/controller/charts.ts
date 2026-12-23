@@ -1,7 +1,7 @@
 import type { Language } from '../shared/i18n.js';
 import { tr } from '../shared/i18n.js';
 import type { TimelinePoint } from '../shared/evaluate.js';
-import { formatNumber, metricName, metricsOf, utilization, type Metric } from './insights.js';
+import { formatNumber, growsMeetings, loadKey, loadOf, metricName, metricsOf, utilization, type Metric } from './insights.js';
 import type { RunRecord, StepRecord } from './runner.js';
 
 export const esc = (value: unknown): string =>
@@ -23,6 +23,8 @@ export interface ChartSeries {
 export interface Chart {
   title: string;
   unit: string;
+  /** What the x axis counts. */
+  xLabel: string;
   limit: number | null;
   series: ChartSeries[];
 }
@@ -140,7 +142,7 @@ export function renderChart(chart: Chart, language: Language): string {
     })),
     top: MARGIN.top,
     bottom: HEIGHT - MARGIN.bottom,
-    xLabel: tr(language, 'report.usersPerMeeting'),
+    xLabel: chart.xLabel,
   };
 
   return `<figure class="chart"><figcaption>${esc(chart.title)}${chart.unit ? ` <span>${esc(chart.unit)}</span>` : ''}</figcaption>
@@ -177,17 +179,24 @@ function verdictFor(step: StepRecord, metric: Metric, run: RunRecord): Verdict {
   return (utilization(metric.value(step), metric.limit(run)) ?? 0) > 1 ? 'fail' : 'pass';
 }
 
+/** Only the total of users fits both kinds of load. */
+function sharedAxis(runs: RunRecord[]): 'load' | 'total' {
+  return runs.every((r) => growsMeetings(r) === growsMeetings(runs[0]!)) ? 'load' : 'total';
+}
+
 export function buildCharts(runs: RunRecord[], language: Language): RatedChart[] {
   const metrics = new Map(runs.flatMap((r) => metricsOf(r).map((m) => [m.key, m] as const)));
+  const axis = sharedAxis(runs);
   return [...metrics.values()].map((metric) => ({
     title: metricName(metric, language),
     unit: metric.unit,
+    xLabel: tr(language, axis === 'total' ? 'report.totalUsers' : loadKey(runs[0]!, 'report.usersPerMeeting')),
     // A rule that only some runs have gives no limit for the others.
     limit: sharedLimit(runs, (r) => metricsOf(r).find((m) => m.key === metric.key)?.limit(r) ?? NaN),
     used: Math.max(0, ...runs.flatMap((r) => r.steps.map((s) => utilization(metric.value(s), metric.limit(r)) ?? 0))),
     series: runs.map((run) => ({
       label: runLabel(run, language),
-      points: run.steps.map((s) => ({ x: s.usersPerMeeting, y: metric.value(s), verdict: verdictFor(s, metric, run) })),
+      points: run.steps.map((s) => ({ x: axis === 'total' ? s.totalUsers : loadOf(run, s), y: metric.value(s), verdict: verdictFor(s, metric, run) })),
     })),
   }));
 }
@@ -211,7 +220,7 @@ function legend(runs: RunRecord[], language: Language): string {
         `<span class="key"><svg width="20" height="20" aria-hidden="true"><circle class="ring ring-${verdict}" cx="10" cy="10" r="7"/></svg>${esc(tr(language, `verdict.long.${verdict}`))}</span>`,
     )
     .join('');
-  return `<div class="legend">${items}${status}<span class="key muted">${esc(tr(language, 'report.axisNote'))}</span></div>`;
+  return `<div class="legend">${items}${status}<span class="key muted">${esc(tr(language, sharedAxis(runs) === 'total' ? 'report.axisNote.total' : loadKey(runs[0]!, 'report.axisNote')))}</span></div>`;
 }
 
 const MIN_CHARTS = 3;

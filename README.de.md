@@ -47,6 +47,7 @@ umstellen. Laufprotokolle, Gründe und API-Fehler kommen vom Server, ihre Sprach
 | Feld | Bedeutung |
 |---|---|
 | `load.mode: steps` | Erhöht die Nutzerzahl stufenweise und stoppt bei der ersten verletzten Grenze |
+| `load.mode: meetings` | Erhöht stufenweise die Zahl gleich großer Sitzungen, siehe unten |
 | `load.mode: fixed` | Hält eine feste Last für die Messdauer |
 | `meeting.createParams` | Parameter für `/create`, z. B. `audioBridge`, `cameraBridge`, `screenShareBridge` in v4 |
 | `meeting.presentationFile` | Datei, die beim Anlegen mitgeschickt wird (Name und Base64, in der Oberfläche per Datei-Auswahl) |
@@ -57,6 +58,21 @@ umstellen. Laufprotokolle, Gründe und API-Fehler kommen vom Server, ihre Sprach
 | `roles[].cpu`, `roles[].memory` | Eigene Bot-Größe der Rolle, z. B. kleinere Zuhörer. Ohne Angabe gilt `bot` |
 | `slo` | Grenzwerte pro Stufe, optional auch Prometheus-Abfragen |
 | `bot` | CPU, RAM und `/dev/shm` pro Bot, Standard für alle Rollen |
+
+### Wie viele Sitzungen gleichzeitig?
+
+`load.mode: meetings` beantwortet, wie viele Sitzungen einer Größe der Server gleichzeitig trägt. `meetings` ist hier das Maximum:
+
+```yaml
+meetings: 30
+load: { mode: meetings, usersPerMeeting: 10, startMeetings: 5, stepMeetings: 5, joinPerSecond: 2, holdSeconds: 180 }
+```
+
+Der Lauf misst 5, 10, 15 bis 30 Sitzungen und endet bei der ersten verletzten Grenze. Das Ergebnis lautet zum Beispiel
+„Stabil bis 20 Sitzungen mit je 10 Nutzern“. Jede Stufe legt ihre Sitzungen selbst an. Schafft BBB das unter Last nicht mehr,
+zählt auch das als Grenze. Vorlagen: `meetings-teams-10.yaml` und `meetings-seminars-20.yaml`.
+
+Alle Bots starten vor der ersten Stufe. Der Cluster braucht also von Anfang an Platz für das Maximum, hier 300 Bots.
 
 ### Ergebnis einer Stufe
 
@@ -75,7 +91,8 @@ Vier Regeln verhindern, dass ein Problem im Durchschnitt untergeht:
   `slo.maxAffectedPct` (Standard 5 %) verletzen die Grenze.
 - **Sender:** Fehlt der Presenter, ist die Stufe nicht bestanden. Ist er überlastet, ist sie ungültig, auch wenn alle Zuhörer
   ruhig laufen. Dasselbe gilt für Kameras und Sprecher, solange es höchstens fünf pro Sitzung sind. Bei mehr fällt ein
-  einzelner nicht ins Gewicht und zählt wie jeder andere Bot.
+  einzelner nicht ins Gewicht und zählt wie jeder andere Bot. Das gilt auch bei so vielen Sitzungen, dass selbst der Ausfall
+  einer ganzen Sitzung unter `slo.maxNoMediaPct` bliebe, also ab 50.
 - **Teilnehmerzahl:** Abweichungen von der BBB-API sind nur im Rahmen von `slo.maxJoinFailurePct` erlaubt.
 
 Ein Beitritt dauert, bis alle Medien der Rolle verbunden sind. 95 % der Beitritte müssen innerhalb von
@@ -155,6 +172,7 @@ gibt es, solange ein Lauf aktiv ist, und 30 Sekunden danach.
 |---|---|
 | `bbb_stress_users_per_meeting` | Aktuelle Laststufe |
 | `bbb_stress_stable_users` | Höchste bestandene Stufe |
+| `bbb_stress_meetings`, `bbb_stress_stable_meetings` | Dasselbe für die Zahl der Sitzungen |
 | `bbb_stress_bots{state}` | Bots nach Zustand |
 | `bbb_stress_audio_loss_percent`, `bbb_stress_video_loss_percent` | Paketverlust |
 | `bbb_stress_jitter_p95_milliseconds`, `bbb_stress_rtt_p95_milliseconds` | Jitter und Laufzeit |

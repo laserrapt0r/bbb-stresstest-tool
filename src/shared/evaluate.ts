@@ -28,6 +28,8 @@ export interface StepInput {
   senderFaults?: number;
   /** Meetings for which the BBB API gave no answer. */
   bbbNoAnswer?: number;
+  /** Meetings that BBB could not create in this step. */
+  notCreated?: number;
   /** Counts as seen by the BBB API, if available. */
   bbb?: {
     participants: number; expectedParticipants: number; videos: number; expectedVideos: number;
@@ -214,6 +216,7 @@ export function evaluateStep(input: StepInput, slo: Slo): StepResult {
   const newJoinsFail = newFailed > 1 && (newFailed / newBots) * 100 > slo.maxJoinFailurePct;
   if (newJoinsFail && result.joinFailurePct <= slo.maxJoinFailurePct) result.reasons.push(t('slo.newJoins', { failed: newFailed, bots: newBots }));
   if (input.missingSenders?.length) result.reasons.push(t('slo.missingSenders', { roles: [...new Set(input.missingSenders)].join(', ') }));
+  if (input.notCreated) result.reasons.push(t('slo.notCreated', { count: input.notCreated }));
   if (input.bbb) {
     const { participants, expectedParticipants, videos, expectedVideos } = input.bbb;
     // Bots within the allowed join failures are already accounted for.

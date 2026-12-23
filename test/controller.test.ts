@@ -118,6 +118,15 @@ test('Only senders that nobody can replace are critical', () => {
   };
   assert.equal(critical(3), 4);
   assert.equal(critical(100), 1);
+  const presenters = (meetings: number) => {
+    const seats = buildSlots(scenarioSchema.parse({
+      name: 'x', target: 't', meetings, load: { mode: 'fixed', usersPerMeeting: 3 },
+      roles: [{ name: 'host', count: 1, moderator: true, screenshare: true }, { name: 'listener', fill: true }],
+    }));
+    return seats.filter(criticalSender(seats, 2)).length;
+  };
+  assert.equal(presenters(49), 49);
+  assert.equal(presenters(50), 0);
 });
 
 type Inner = {

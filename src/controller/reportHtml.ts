@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { Language } from '../shared/i18n.js';
 import { tr } from '../shared/i18n.js';
 import { esc, renderChartGrid, renderTimeline, runLabel, scenarioName } from './charts.js';
-import { formatAgainst, formatNumber, headline, metricName, metricsOf, reliability, repeatability, utilization, withUnit } from './insights.js';
+import { formatAgainst, formatNumber, growsMeetings, headline, loadKey, loadOf, metricName, metricsOf, reliability, repeatability, utilization, withUnit } from './insights.js';
 import { shownQuality } from '../shared/evaluate.js';
 import { roleSize } from '../shared/plan.js';
 import type { RunRecord, StepRecord } from './runner.js';
@@ -28,19 +28,19 @@ export function mediaPaths(run: RunRecord): string {
 
 /** Undefined if a meeting is missing: the sum of the others would read as the number of all. */
 export function bbbCounts(run: RunRecord, step: StepRecord): { participants: number; videos: number } | undefined {
-  if (step.meetingInfo.length < run.scenario.meetings) return undefined;
+  if (step.meetingInfo.length < (step.meetings ?? run.scenario.meetings)) return undefined;
   const sum = (key: 'participantCount' | 'videoCount') => step.meetingInfo.reduce((t, m) => t + m[key], 0);
   return { participants: sum('participantCount'), videos: sum('videoCount') };
 }
 
 export function stepsTable(run: RunRecord, language: Language): string {
   const fixed = (value: number | null | undefined) => (value === null || value === undefined ? '–' : formatNumber(value, language));
-  const head = ['report.usersPerMeeting', 'report.result', 'report.joinFailure', 'report.joinP95', 'report.audioLoss', 'report.videoLoss', 'report.jitter', 'report.rtt', 'report.freezes', 'report.affected', 'report.botCpuShort', 'report.bbbCounts', 'report.mediaPath', 'report.reason'];
+  const head = [loadKey(run, 'report.usersPerMeeting'), 'report.result', 'report.joinFailure', 'report.joinP95', 'report.audioLoss', 'report.videoLoss', 'report.jitter', 'report.rtt', 'report.freezes', 'report.affected', 'report.botCpuShort', 'report.bbbCounts', 'report.mediaPath', 'report.reason'];
   const rows = run.steps.map((s) => {
     const quality = shownQuality(s);
     const counts = bbbCounts(run, s);
     const cells = [
-      s.usersPerMeeting,
+      loadOf(run, s),
       `<span class="verdict ${s.verdict}">${esc(tr(language, `verdict.${s.verdict}`))}</span>`,
       fixed(s.joinFailurePct), fixed(s.joinP95Seconds), fixed(quality.audioLossPct), fixed(quality.videoLossPct), fixed(s.jitterP95Ms), fixed(s.rttP95Ms),
       fixed(quality.freezesPerMinute), fixed(quality.affectedPct), fixed(s.botCpuP95Pct), counts ? `${counts.participants}/${counts.videos}` : '–',
@@ -78,8 +78,8 @@ export function runTiles(run: RunRecord, language: Language): string {
   const last = steps.at(-1);
   const show = (value: number | undefined) => (value === undefined ? '–' : formatNumber(value, language));
   return `<div class="tiles">${[
-    failed ? tile(show(failed.usersPerMeeting), tr(language, 'report.firstLimit')) : tile(show(last?.usersPerMeeting), tr(language, 'report.maxTested')),
-    ...(last?.affectedPct !== undefined && last.basis?.bots !== 0 && last.verdict !== 'invalid' ? [tile(`${show(last.affectedPct)} %`, tr(language, 'report.affectedTile', { users: last.usersPerMeeting }))] : []),
+    failed ? tile(show(loadOf(run, failed)), tr(language, loadKey(run, 'report.firstLimit'))) : tile(show(last && loadOf(run, last)), tr(language, loadKey(run, 'report.maxTested'))),
+    ...(last?.affectedPct !== undefined && last.basis?.bots !== 0 && last.verdict !== 'invalid' ? [tile(`${show(last.affectedPct)} %`, tr(language, loadKey(run, 'report.affectedTile'), { load: loadOf(run, last) }))] : []),
     tile(mediaPaths(run), tr(language, 'report.mediaPath')),
     tile(duration(run), tr(language, 'report.duration')),
   ].join('')}</div>`;
@@ -105,7 +105,7 @@ export function limitMatrix(run: RunRecord, language: Language): string {
 
 function matrixTable(run: RunRecord, steps: StepRecord[], language: Language): string {
   const icon = { pass: '✓', fail: '✕', invalid: '?' };
-  const head = steps.map((s) => `<th class="num">${formatNumber(s.usersPerMeeting, language)} <span class="verdict ${s.verdict}" title="${esc(tr(language, `verdict.${s.verdict}`))}">${icon[s.verdict]}</span></th>`).join('');
+  const head = steps.map((s) => `<th class="num">${formatNumber(loadOf(run, s), language)} <span class="verdict ${s.verdict}" title="${esc(tr(language, `verdict.${s.verdict}`))}">${icon[s.verdict]}</span></th>`).join('');
   const row = (metric: ReturnType<typeof metricsOf>[number]) => {
     const limit = metric.limit(run);
     const cells = steps.map((s) => {
@@ -119,7 +119,7 @@ function matrixTable(run: RunRecord, steps: StepRecord[], language: Language): s
   };
   const group = (key: string, generator: boolean) =>
     `<tr class="group"><th colspan="${steps.length + 2}">${esc(tr(language, key))}</th></tr>${metricsOf(run).filter((m) => Boolean(m.generator) === generator).map(row).join('')}`;
-  return `<div class="scroll"><table class="matrix"><thead><tr><th>${esc(tr(language, 'report.usersPerMeeting'))}</th><th class="num">${esc(tr(language, 'report.allowed'))}</th>${head}</tr></thead><tbody>${group('report.quality', false)}${group('report.generatorRows', true)}</tbody></table></div>`;
+  return `<div class="scroll"><table class="matrix"><thead><tr><th>${esc(tr(language, loadKey(run, 'report.usersPerMeeting')))}</th><th class="num">${esc(tr(language, 'report.allowed'))}</th>${head}</tr></thead><tbody>${group('report.quality', false)}${group('report.generatorRows', true)}</tbody></table></div>`;
 }
 
 function reliabilityList(run: RunRecord, language: Language): string {
@@ -140,12 +140,16 @@ ${timeline ? `<h2>${esc(tr(language, 'report.timeline'))}</h2>${timeline}` : ''}
 }
 
 export function compareTable(runs: RunRecord[], language: Language): string {
-  const head = ['report.run', 'report.target', 'report.meetings', 'report.stable', 'report.outcome', 'report.mediaPath'];
-  const top = Math.max(1, ...runs.map((r) => r.capacityUsers ?? 0));
-  const bar = (users: number | undefined) =>
-    users === undefined ? '–' : `<span class="bar" style="width:${Math.round((users / top) * 120)}px"></span>${formatNumber(users, language)}`;
+  // As soon as one run adds meetings, a single number no longer tells the load.
+  const pairs = runs.some(growsMeetings);
+  const head = ['report.run', 'report.target', ...(pairs ? ['report.stableMeetings'] : ['report.meetings', 'report.stable']), 'report.outcome', 'report.mediaPath'];
+  const meetings = (r: RunRecord) => r.capacityMeetings ?? r.scenario.meetings;
+  const size = (r: RunRecord) => (r.capacityUsers ?? 0) * (pairs ? meetings(r) : 1);
+  const top = Math.max(1, ...runs.map(size));
+  const bar = (r: RunRecord) =>
+    r.capacityUsers === undefined ? '–' : `<span class="bar" style="width:${Math.round((size(r) / top) * 120)}px"></span>${pairs ? `${formatNumber(meetings(r), language)} × ` : ''}${formatNumber(r.capacityUsers, language)}`;
   const rows = runs.map(
-    (r) => `<tr><td>${esc(runLabel(r, language))}</td><td>${esc(r.scenario.target)}</td><td>${r.scenario.meetings}</td><td>${bar(r.capacityUsers)}</td><td>${esc(tr(language, `outcome.${r.outcome ?? 'error'}`))}</td><td>${esc(mediaPaths(r))}</td></tr>`,
+    (r) => `<tr><td>${esc(runLabel(r, language))}</td><td>${esc(r.scenario.target)}</td>${pairs ? '' : `<td>${r.scenario.meetings}</td>`}<td>${bar(r)}</td><td>${esc(tr(language, `outcome.${r.outcome ?? 'error'}`))}</td><td>${esc(mediaPaths(r))}</td></tr>`,
   );
   const repeated = repeatability(runs, language);
   return `${repeated ? `<p><b>${esc(repeated)}</b></p>` : ''}<div class="scroll"><table><thead><tr>${head.map((h) => `<th>${esc(tr(language, h))}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
@@ -173,6 +177,8 @@ export function renderRunReport(run: RunRecord, language: Language, grafanaUrl?:
   const common = { rate: formatNumber(load.joinPerSecond, language), hold: load.holdSeconds };
   const loadText = load.mode === 'steps'
     ? tr(language, 'report.loadSteps', { start: load.startUsers, max: load.maxUsers, step: load.stepUsers, ...common })
+    : load.mode === 'meetings'
+    ? tr(language, 'report.loadMeetings', { start: load.startMeetings, max: run.scenario.meetings, step: load.stepMeetings, users: load.usersPerMeeting, ...common })
     : tr(language, 'report.loadFixed', { max: load.usersPerMeeting, ...common });
   const logBlock = `<h2>${esc(tr(language, 'report.log'))}</h2><pre>${esc(log)}</pre>`;
   return page(

@@ -4,7 +4,7 @@ import { beforeEach, test } from 'node:test';
 import { BbbClient, escapeXml, presentationXml, signQuery, xmlTag } from '../src/shared/bbbApi.ts';
 import { dictionaries, setLanguage, t } from '../src/shared/i18n.ts';
 import { evaluateStep, percentile, type StepInput } from '../src/shared/evaluate.ts';
-import { botGroups, buildSlots, parseBytes, parseCpu, resourceNeed, usersPerStep, validatePlan } from '../src/shared/plan.ts';
+import { botGroups, buildSlots, loadSteps, parseBytes, parseCpu, resourceNeed, validatePlan } from '../src/shared/plan.ts';
 import { heartbeatSchema } from '../src/shared/protocol.ts';
 import { scenarioSchema, sloSchema } from '../src/shared/scenario.ts';
 import { throttledPct } from '../src/bot/rtcStats.ts';
@@ -25,7 +25,20 @@ const base = {
 
 test('Steps end exactly at the maximum', () => {
   const s = scenarioSchema.parse(base);
-  assert.deepEqual(usersPerStep(s.load), [10, 20, 30, 35]);
+  assert.deepEqual(loadSteps(s).map((l) => l.usersPerMeeting), [10, 20, 30, 35]);
+});
+
+test('Load mode meetings: each step adds whole meetings of the same size', () => {
+  const load = { mode: 'meetings', usersPerMeeting: 10, startMeetings: 5, stepMeetings: 5 };
+  const s = scenarioSchema.parse({ ...base, meetings: 12, load });
+  assert.deepEqual(loadSteps(s).map((l) => l.meetings), [5, 10, 12]);
+  assert.deepEqual(validatePlan(s), []);
+  const slots = buildSlots(s);
+  assert.deepEqual([0, 1, 2].map((step) => slots.filter((x) => x.step === step).length), [50, 50, 20]);
+  assert.ok(slots.every((x) => x.step === (x.meeting < 5 ? 0 : x.meeting < 10 ? 1 : 2)));
+  assert.equal(resourceNeed(s).bots, 120);
+  assert.match(validatePlan(scenarioSchema.parse({ ...base, meetings: 3, load })).join(), /startMeetings/);
+  assert.match(validatePlan(scenarioSchema.parse({ ...base, meetings: 12, load: { ...load, usersPerMeeting: 1 } })).join(), /feste/i);
 });
 
 test('Seats: presenter first, fill role takes the rest, steps match', () => {

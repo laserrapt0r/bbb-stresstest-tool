@@ -90,12 +90,12 @@ async function summary(state) {
   const cell = (v) => String(v ?? '–').replace(/[|\r\n]/g, ' ');
   const lines = [
     `## ${cell(run?.scenario.name ?? 'BBB load test')}`,
-    `**Outcome:** ${cell(run?.outcome ?? 'not started')}${run?.capacityUsers ? `, passed up to ${run.capacityUsers} users per meeting` : ''}`,
+    `**Outcome:** ${cell(run?.outcome ?? 'not started')}${run?.capacityUsers ? `, passed up to ${run.capacityMeetings ? `${run.capacityMeetings} meetings with ` : ''}${run.capacityUsers} users ${run.capacityMeetings ? 'each' : 'per meeting'}` : ''}`,
     ...[state.message, run?.message, run?.botErrors].filter(Boolean).map((m) => `\n${cell(m)}`),
   ];
   if (run?.steps.length) {
-    lines.push('', '| Users per meeting | Total | Result | Reasons |', '|---|---|---|---|');
-    for (const s of run.steps) lines.push(`| ${s.usersPerMeeting} | ${s.totalUsers} | ${s.verdict} | ${cell(s.reasons.join('; '))} |`);
+    lines.push('', '| Meetings | Users per meeting | Total | Result | Reasons |', '|---|---|---|---|---|');
+    for (const s of run.steps) lines.push(`| ${s.meetings ?? run.scenario.meetings} | ${s.usersPerMeeting} | ${s.totalUsers} | ${s.verdict} | ${cell(s.reasons.join('; '))} |`);
   }
   const text = `${lines.join('\n')}\n`;
   console.log(`\n${text}`);

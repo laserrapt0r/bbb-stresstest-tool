@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { resourceNeed, usersOfRole, usersPerStep, validatePlan } from '../shared/plan.js';
+import { loadSteps, resourceNeed, usersOfRole, validatePlan } from '../shared/plan.js';
 import { setLanguage, t, type Language } from '../shared/i18n.js';
 import { heartbeatSchema } from '../shared/protocol.js';
 import { scenarioSchema, type Scenario } from '../shared/scenario.js';
@@ -220,7 +220,7 @@ app.register(async (admin) => {
       problems,
       notes: capacity.notes,
       need: { bots: need.bots, cpu: need.cpu, memoryGiB: need.memoryBytes / 1024 ** 3, groups: need.groups },
-      steps: usersPerStep(scenario.load),
+      steps: loadSteps(scenario),
       roles: Object.fromEntries(
         scenario.roles.map((r) => [r.name, usersOfRole(scenario, r)]),
       ),

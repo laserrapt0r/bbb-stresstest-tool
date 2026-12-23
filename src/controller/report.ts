@@ -12,7 +12,7 @@ const plain = (value: unknown) => (typeof value === 'string' && /^[=+\-@]/.test(
 const csvCell = (value: unknown) => `"${plain(value).replaceAll('"', '""')}"`;
 
 export function renderCsv(run: RunRecord): string {
-  const header = [...COLUMNS, 'mediaPaths', 'participants', 'videos', 'serverMetrics', 'reasons'];
+  const header = [...COLUMNS, 'mediaPaths', 'participants', 'videos', 'serverMetrics', 'reasons', 'meetings'];
   const rows = run.steps.map((step) => [
     ...COLUMNS.map((c) => ({ ...step, ...shownQuality(step) })[c]),
     Object.entries(step.mediaPaths).map(([path, n]) => `${path}:${n}`).join(' '),
@@ -20,6 +20,7 @@ export function renderCsv(run: RunRecord): string {
     bbbCounts(run, step)?.videos,
     (step.serverMetrics ?? []).map((m) => `${m.name}=${m.value}`).join(' '),
     step.reasons.join('; '),
+    step.meetings ?? run.scenario.meetings,
   ]);
   return [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\n') + '\n';
 }
@@ -46,17 +47,22 @@ export function renderMetrics(runs: Run[]): string {
     '# TYPE bbb_stress_users_per_meeting gauge',
     '# HELP bbb_stress_stable_users Highest users per meeting whose step passed',
     '# TYPE bbb_stress_stable_users gauge',
+    '# HELP bbb_stress_meetings Meetings of the current load step',
+    '# TYPE bbb_stress_meetings gauge',
+    '# HELP bbb_stress_stable_meetings Highest number of meetings whose step passed',
+    '# TYPE bbb_stress_stable_meetings gauge',
     ...GAUGES.flatMap(([name, help]) => [`# HELP ${name} ${help}`, `# TYPE ${name} gauge`]),
   ];
   for (const run of runs) {
     const status = run.status();
-    const { scenario, capacityUsers } = run.record;
+    const { scenario, capacityUsers, capacityMeetings } = run.record;
     const labels = `run="${label(run.id)}",scenario="${label(scenario.name)}",target="${label(scenario.target)}"`;
     for (const [state, count] of Object.entries(status.byState)) {
       lines.push(`bbb_stress_bots{${labels},state="${label(state)}"} ${count}`);
     }
     if (status.usersPerMeeting !== undefined) lines.push(`bbb_stress_users_per_meeting{${labels}} ${status.usersPerMeeting}`);
-    if (capacityUsers !== undefined) lines.push(`bbb_stress_stable_users{${labels}} ${capacityUsers}`);
+    if (status.meetings !== undefined) lines.push(`bbb_stress_meetings{${labels}} ${status.meetings}`);
+    if (capacityUsers !== undefined) lines.push(`bbb_stress_stable_users{${labels}} ${capacityUsers}`, `bbb_stress_stable_meetings{${labels}} ${capacityMeetings ?? scenario.meetings}`);
     if (status.quality) {
       for (const [name, , value] of GAUGES) {
         const current = value(status.quality);
