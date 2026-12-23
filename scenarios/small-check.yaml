@@ -1,0 +1,12 @@
+name: Kleiner Probelauf mit 5 Nutzern
+nameEn: Small check with 5 users
+description: Prüft in wenigen Minuten, ob Aufbau, Medien und Bericht funktionieren.
+descriptionEn: Checks within a few minutes that setup, media and report work.
+target: testserver
+meetings: 1
+roles:
+  - { name: presenter, count: 1, moderator: true, audio: microphone, screenshare: true }
+  - { name: camera, count: 1, audio: listen, webcam: true, cpu: "1" }
+  - { name: listener, fill: true, audio: listen, cpu: 750m, memory: 768Mi }
+load: { mode: fixed, usersPerMeeting: 5, joinPerSecond: 1, holdSeconds: 60, settleSeconds: 15 }
+bot: { cpu: "2", memory: 1Gi }

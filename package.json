@@ -1,13 +1,13 @@
 {
   "name": "bbb-stress-tool",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Load tests for BigBlueButton with real browser clients",
   "repository": "github:laserrapt0r/bbb-stresstest-tool",
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
-    "build": "tsc -p tsconfig.json && cp -r src/controller/public dist/controller/public",
+    "build": "tsc -p tsconfig.json && mkdir -p dist/controller/public && cp -r src/controller/public/. dist/controller/public/",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check:selectors": "node scripts/check-selectors.mjs"

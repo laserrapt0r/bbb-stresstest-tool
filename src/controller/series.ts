@@ -38,9 +38,12 @@ export interface SeriesRecord {
 
 /** What the series needs from the controller, which keeps this class testable. */
 export interface RunStarter {
-  start(scenario: Scenario, seriesId: string): Promise<{ id: string; done: Promise<RunOutcome>; stop(): void }>;
-  selfTest(target: string, seriesId: string): Promise<{ id: string; done: Promise<boolean>; stop(): void }>;
+  /** `stopped` is asked while the start waits for free resources. */
+  start(scenario: Scenario, seriesId: string, stopped: () => boolean): Promise<{ id: string; done: Promise<RunOutcome>; stop(): void }>;
+  selfTest(target: string, seriesId: string, stopped: () => boolean): Promise<{ id: string; done: Promise<boolean | 'aborted'>; stop(): void }>;
 }
+
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export class Series {
   readonly record: SeriesRecord;
@@ -104,7 +107,7 @@ export class Series {
     for (const target of new Set(this.scenarios.map((s) => s.target))) {
       if (this.stopRequested) return false;
       try {
-        const test = await this.starter.selfTest(target, this.id);
+        const test = await this.starter.selfTest(target, this.id, () => this.stopRequested);
         this.current = test;
         if (this.stopRequested) test.stop(); // came in while the test was starting
         this.record.selfTestRunIds.push(test.id);
@@ -112,12 +115,14 @@ export class Series {
         const passed = await test.done;
         this.current = undefined;
         if (this.stopRequested) return false;
+        if (passed === 'aborted') return false;
         if (!passed) {
           this.finish('error', t('series.selfTestFailed', { target }));
           return false;
         }
       } catch (err) {
-        this.finish('error', t('series.selfTestFailed', { target }) + `: ${String(err)}`);
+        if (this.stopRequested) return false;
+        this.finish('error', t('series.selfTestNotStarted', { target, error: messageOf(err) }));
         return false;
       }
     }
@@ -140,7 +145,7 @@ export class Series {
 
       let outcome: RunOutcome;
       try {
-        const run = await this.starter.start(scenario, this.id);
+        const run = await this.starter.start(scenario, this.id, () => this.stopRequested);
         this.current = run;
         if (this.stopRequested) run.stop(); // came in while the run was starting
         this.record.runIds.push(run.id);
@@ -148,7 +153,8 @@ export class Series {
         outcome = await run.done;
         this.current = undefined;
       } catch (err) {
-        return this.finish('error', t('series.skippedBusy', { name: scenario.name, error: String(err) }));
+        if (this.stopRequested) return this.finish('aborted', t('series.aborted'));
+        return this.finish('error', t('series.notStarted', { name: scenario.name, error: messageOf(err) }));
       }
 
       if (this.stopRequested || outcome === 'aborted') return this.finish('aborted', t('series.aborted'));

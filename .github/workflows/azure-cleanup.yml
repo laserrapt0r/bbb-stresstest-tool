@@ -1,0 +1,42 @@
+name: Azure cleanup
+
+# Safety net: deletes test clusters whose workflow has ended or whose time is over, e.g. because the deletion failed.
+on:
+  workflow_run:
+    workflows: [Azure load test]
+    types: [completed]
+  schedule:
+    - cron: '41 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  id-token: write
+
+jobs:
+  cleanup:
+    # Nothing to do until Azure is set up.
+    if: vars.AZURE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Delete leftover resource groups
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=0
+          # On its own: an error inside the loop input would look like "nothing left".
+          groups=$(az group list --tag app=bbb-stress-test --query "[?starts_with(name, 'bbb-stress-')].[name, tags.run, tags.expires]" -o tsv)
+          while read -r group run expires; do
+            [ -n "$group" ] || continue
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status < /dev/null || echo unknown)
+            if [ "$status" != completed ] && [[ "$expires" =~ ^[0-9]{1,12}$ ]] && [ "$expires" -gt "$(date +%s)" ]; then echo "$group is still in use"; continue; fi
+            echo "::warning::Deleting the leftover group $group"
+            az group delete --name "$group" --yes < /dev/null || failed=1
+          done <<< "$groups"
+          exit $failed

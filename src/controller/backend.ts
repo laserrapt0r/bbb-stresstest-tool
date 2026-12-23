@@ -194,8 +194,10 @@ export class KubernetesBackend implements BotBackend {
       check('limits.cpu', need.cpu, parseCpu, 'vCPU');
       check('requests.memory', need.memoryBytes, parseBytes, 'GiB');
       check('limits.memory', need.memoryBytes, parseBytes, 'GiB');
-      check('count/pods', need.bots, Number, 'Pods');
-      check('pods', need.bots, Number, 'Pods');
+      check('cpu', need.cpu, parseCpu, 'vCPU');
+      check('memory', need.memoryBytes, parseBytes, 'GiB');
+      check('count/pods', need.bots, parseCpu, 'Pods');
+      check('pods', need.bots, parseCpu, 'Pods');
     }
     return { ok, notes };
   }

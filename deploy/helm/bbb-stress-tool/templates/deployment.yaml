@@ -13,6 +13,11 @@ spec:
   template:
     metadata:
       labels: {{- include "bbb-stress.labels" . | nindent 8 }}
+      {{- if not .Values.existingSecret }}
+      annotations:
+        # The controller reads its configuration only at the start.
+        checksum/config: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "bbb-stress.name" . }}
       {{- with .Values.image.pullSecrets }}
@@ -51,6 +56,9 @@ spec:
           livenessProbe:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 10
+            # A restart ends the running test, so a busy moment must not cause one.
+            timeoutSeconds: 10
+            failureThreshold: 6
           env:
             # Settings of the bots. Values in config.yaml take precedence.
             - name: CONFIG_DEFAULTS

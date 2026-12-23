@@ -1,0 +1,11 @@
+name: Vortrag mit Bildschirm und 1500 Zuhörern
+nameEn: Lecture with shared screen and 1500 listeners
+description: Eine Person spricht und teilt den Bildschirm, bis zu 1500 Zuhörer ohne Kamera sehen zu.
+descriptionEn: One person talks and shares the screen, up to 1500 listeners without camera watch.
+target: testserver
+meetings: 1
+roles:
+  - { name: presenter, count: 1, moderator: true, audio: microphone, screenshare: true }
+  - { name: listener, fill: true, audio: listen, cpu: "1", memory: 768Mi }
+load: { mode: steps, startUsers: 251, stepUsers: 250, maxUsers: 1501, joinPerSecond: 2, holdSeconds: 180, settleSeconds: 30 }
+bot: { cpu: "2", memory: 1Gi }

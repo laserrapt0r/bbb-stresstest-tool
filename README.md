@@ -10,7 +10,7 @@ through a web UI or the REST API.
 
 ```text
 Browser ──> Controller (web UI and API, 1 pod) ──> BBB API or Scalelite
-                │ creates one job per run
+                │ creates one job per bot size
                 ▼
         Bot pods (1 Chromium each) ──> Forward proxy ──> BBB client, TURN
                 │ heartbeat with WebRTC measurements
@@ -38,7 +38,7 @@ roles:
 load: { mode: steps, startUsers: 10, stepUsers: 10, maxUsers: 100, joinPerSecond: 1, holdSeconds: 180 }
 ```
 
-Templates are in [scenarios/](scenarios/). You can change every value in the UI. The UI is available in English
+Templates are in [scenarios/](scenarios/). You can change every value in the UI except the description and `nextSlideEverySeconds`, which both survive saving. The UI is available in English
 and German, follows the browser language and can be switched at the top right. Run logs, reasons and API errors
 come from the server, and `language` (`de` or `en`, default `en`) in the configuration sets their language.
 
@@ -50,7 +50,7 @@ come from the server, and `language` (`de` or `en`, default `en`) in the configu
 | `meeting.presentationFile` | File sent along when creating the meeting (name and Base64, a file picker in the UI) |
 | `meeting.presentationUrl` | Alternative to the file: a URL BBB fetches itself. BBB rejects private addresses |
 | `roles[].muted` | Keeps the microphone muted. The default is unmuted, otherwise the audio mixing load is missing |
-| `roles[].nextSlideEverySeconds` | The presenter moves to the next slide in this interval |
+| `roles[].nextSlideEverySeconds` | The presenter moves to the next slide in this interval, up to the last slide |
 | `roles[].screenshare` | Exactly one user per meeting (`count: 1`), because BBB has only one presenter |
 | `roles[].cpu`, `roles[].memory` | Bot size of this role, e.g. for smaller listeners. Without a value, `bot` applies |
 | `slo` | Limits per step, optionally with Prometheus queries |
@@ -62,14 +62,18 @@ come from the server, and `language` (`de` or `en`, default `en`) in the configu
 |---|---|
 | passed | All limits were met |
 | limit | A limit was violated, expected media is missing, or BBB reports other participant or camera counts. The run ends |
-| invalid | The bots themselves were overloaded or crashed, the step says nothing about BBB |
+| invalid | The measurement is not usable: bots were overloaded or crashed, a Prometheus value is missing, or the BBB API does not answer although all values are good. The step says nothing about BBB |
 
-Three rules keep a problem from disappearing in the average:
+Four rules keep a problem from disappearing in the average:
 
-- **Bots without media:** Every bot that receives no audio or video although somebody sends it is counted. More than
+- **Bots without media:** Every bot that receives no audio or video although somebody sends it is counted. A shared
+  screen is checked on its own, so running cameras cannot hide its loss. More than
   `slo.maxNoMediaPct` (default 2 %) violate the limit.
-- **Senders:** If the presenter, a camera or a speaker is missing, the step does not pass. If a sender is overloaded, the
-  step is invalid, even if all listeners run smoothly.
+- **Bots with bad quality:** Bots with too much loss or too many freezes of their own are counted as well. More than
+  `slo.maxAffectedPct` (default 5 %) violate the limit.
+- **Senders:** If the presenter is missing, the step does not pass. If the presenter is overloaded, the step is invalid, even if
+  all listeners run smoothly. The same applies to cameras and speakers as long as there are at most five per meeting. With more,
+  a single one carries little weight and counts like any other bot.
 - **Participant count:** Differences to the BBB API are only tolerated within `slo.maxJoinFailurePct`.
 
 In BBB 3 and 4, `getMeetingInfo` reports `listenerCount` 0 and counts pure listeners as voice participants. The
@@ -93,9 +97,13 @@ slo:
 
 ### One run
 
-Each finished run shows the stable user count, charts across the load steps, the table of all measurements, the log
-and its downloads. Each chart holds one measure against the users per meeting. A dashed line marks the limit, and a
-ring marks a step that violated a limit. Moving the pointer or using the arrow keys on a chart shows the values.
+The report starts with the answer: how many users were stable, what set the limit, and how reliable is the result? Below follow:
+
+- **Limits per step:** A table shows how close each measure came to its limit.
+- **Charts across the load steps:** The tightest measures come first, the rest is collapsed. A dashed line marks the limit, a ring
+  marks a step that violated it. The pointer or the arrow keys show the values.
+- **Course over time:** Gray areas are the measuring windows.
+- **Test setup and details:** Roles, bot sizes, all measurements and the log.
 
 ![Result of a run with charts and log](docs/screenshots/en-run.png)
 
@@ -103,7 +111,7 @@ ring marks a step that violated a limit. Moving the pointer or using the arrow k
   can be attached to a ticket or mail.
 - **CSV:** The step values for Excel or LibreOffice.
 - **Prometheus rules:** Each rule from `slo.prometheus` gets its own chart.
-- **Single load step:** A run in `fixed` mode has no trend, so its values appear as a table without charts.
+- **Single load step:** A run in `fixed` mode has no charts across load steps, but shows the course over time.
 
 ![Downloaded HTML report](docs/screenshots/en-report.png)
 
@@ -250,13 +258,16 @@ meeting:
 
 ## Deployment from Git
 
+**Azure:** [docs/azure.md](docs/azure.md) describes the way without a cluster of your own. A workflow creates everything, tests, keeps
+the report and deletes everything again. The following steps apply to an existing cluster.
+
 ### 1. Build the images
 
 ```sh
-docker build --target controller -t REGISTRY/bbb-stress/controller:0.5.0 .
-docker build --target bot -t REGISTRY/bbb-stress/bot:0.5.0 .
-docker push REGISTRY/bbb-stress/controller:0.5.0
-docker push REGISTRY/bbb-stress/bot:0.5.0
+docker build --target controller -t REGISTRY/bbb-stress/controller:0.6.0 .
+docker build --target bot -t REGISTRY/bbb-stress/bot:0.6.0 .
+docker push REGISTRY/bbb-stress/controller:0.6.0
+docker push REGISTRY/bbb-stress/bot:0.6.0
 ```
 
 ### 2. Create the configuration as a secret
@@ -266,6 +277,8 @@ Secrets do not belong in the repo. Template:
 ```yaml
 adminToken: "<openssl rand -hex 24>"
 language: en
+maxBotsPerRun: 2500             # at most this many bots per run
+botStartTimeoutSeconds: 1200    # time the bot pods may take to start
 prometheusUrl: http://prometheus.example:9090
 targets:
   testserver:
@@ -288,12 +301,17 @@ If BBB uses a certificate of an internal CA, add the CA as a secret with the key
 ```sh
 helm upgrade --install bbb-stress deploy/helm/bbb-stress-tool -n NAMESPACE \
   --set existingSecret=bbb-stress-config \
-  --set image.controller=REGISTRY/bbb-stress/controller:0.5.0 \
-  --set image.bot=REGISTRY/bbb-stress/bot:0.5.0 \
+  --set image.controller=REGISTRY/bbb-stress/controller:0.6.0 \
+  --set image.bot=REGISTRY/bbb-stress/bot:0.6.0 \
   --set ingress.enabled=true --set ingress.host=bbb-stress.example.org
 ```
 
+A changed configuration restarts the controller, which ends a running test. With `existingSecret`, restart it yourself after a change:
+`kubectl -n NAMESPACE rollout restart deployment/bbb-stress`.
+
 In Rancher, you can also add the chart through a Git repository under *Apps → Repositories*.
+
+**Uninstalling:** `helm uninstall` also deletes the volume with all runs and saved scenarios. Download the reports before.
 
 **Bot settings:** Image, node pool, tolerations, pull secrets and the internal address of the controller come from the Helm
 values, also with `existingSecret`. A `backend` block or `publicUrl` in the secret overrides them. A secret from version 0.3
@@ -312,7 +330,7 @@ BBB tests do, and only opens the configured BBB server.
   camera or 500 listeners. `bot.cpu: 1500m` and `bot.memory: 1Gi` are enough for most tests.
 - **Calibrate:** Before large runs, run the same scenario at a small size and adjust `bot.cpu`.
 - **Size per role:** With `roles[].cpu` and `roles[].memory`, many listeners get smaller pods than the presenter. The controller
-  creates one job per size. The controller and bot images must both be version 0.5.
+  creates one job per size. The controller and bot images must have the same version.
 - **Host load:** `bot.cpu` as request and limit protects the measurement, but the tool only sees the CPU of its own
   container. It does not detect an overbooked node, so watch the node metrics in Grafana as well.
 - **Join rate:** Keep the rate low unless you test a join storm on purpose. Otherwise join load and steady load mix
@@ -326,7 +344,10 @@ With `backend.type: external`, the controller starts no pods. Bots can then run 
 
 ## Status
 
-**Version 0.5** adds the bot size per role. This feature has not been tested yet.
+**Version 0.6** adds Azure test runs, more scenarios, a new report and stricter rules for the verdict. Checked with tests and simulated
+bots. A run in Azure or against a real BBB server is still pending.
+
+**Version 0.5** adds the bot size per role. Type check and tests pass, a run in a cluster is still pending.
 
 **Version 0.4** was tested against a real server with BBB 4.0.8: self-test, conferences with 5 and 7 bots and a crashed bot, directly
 over UDP. For BBB 3.0.44, only the selectors and join parameters were checked so far.
@@ -354,7 +375,7 @@ dev/check-chart.sh                 # check the chart statically
 dev/e2e.sh "$PWD/dev/e2e-config.yaml" dev/e2e-scenario.json 3   # run against fake-bbb
 dev/e2e-series.sh "$PWD/dev/e2e-config.yaml" dev/e2e-scenario.json   # test series against fake-bbb
 dev/screenshots/run.sh             # check the web UI, write docs/screenshots
-node scripts/check-selectors.mjs   # compare the selectors with BBB's tests
+dev/node.sh node scripts/check-selectors.mjs v3.0.44 v4.0.8   # compare the selectors with BBB's tests (needs git without versions)
 dev/proxy-spike/run.sh             # WebRTC through a forward proxy
 python3 dev/bot-resources/charts.py   # charts and table of the sizing document
 ```

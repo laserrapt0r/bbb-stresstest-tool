@@ -7,6 +7,7 @@ import { evaluateStep, percentile, type StepInput } from '../src/shared/evaluate
 import { botGroups, buildSlots, parseBytes, parseCpu, resourceNeed, usersPerStep, validatePlan } from '../src/shared/plan.ts';
 import { heartbeatSchema } from '../src/shared/protocol.ts';
 import { scenarioSchema, sloSchema } from '../src/shared/scenario.ts';
+import { throttledPct } from '../src/bot/rtcStats.ts';
 import { joinUserdata } from '../src/bot/userdata.ts';
 
 beforeEach(() => setLanguage('de'));
@@ -170,9 +171,14 @@ test('Evaluation: bots without media fail the step even if others receive plenty
   assert.equal(evaluateStep(input({ expectedBots: 100, samples, receivers: receivers.map((x) => ({ ...x, audio: false })) }), slo).verdict, 'pass');
 });
 
-test('Evaluation: a missing sender or a silent BBB API is a failure', () => {
+test('Evaluation: a missing sender is a failure, a silent BBB API alone proves no limit', () => {
   assert.match(evaluateStep(input({ missingSenders: ['presenter'] }), slo).reasons.join(), /presenter/);
-  assert.equal(evaluateStep(input({ bbbNoAnswer: 1 }), slo).verdict, 'fail');
+  const silent = evaluateStep(input({ bbbNoAnswer: 1 }), slo);
+  assert.equal(silent.verdict, 'invalid');
+  assert.deepEqual(silent.voidReasons, silent.reasons);
+  const both = evaluateStep(input({ bbbNoAnswer: 1, missingSenders: ['presenter'] }), slo);
+  assert.equal(both.verdict, 'fail');
+  assert.equal(both.reasons.length, 2);
 });
 
 test('Evaluation: an overloaded sender counts although many idle listeners surround it', () => {
@@ -234,4 +240,117 @@ test('i18n: the language is switchable and fills in values', () => {
   assert.equal(t('run.step', { step: 2, users: 30 }), 'Step 2: 30 users per meeting');
   setLanguage('de');
   assert.equal(t('run.step', { step: 2, users: 30 }), 'Stufe 2: 30 Nutzer pro Meeting');
+});
+
+test('Media that stops during the measurement is noticed', () => {
+  const samples = Array.from({ length: 10 }, (_, bot) => Array.from({ length: 36 }, (_, i) => ({
+    botId: `b${bot}`, sample: sample(bot < 3 && i > 6 ? { audioPackets: 0, framesDecoded: 0, freezes: 0 } : {}),
+  }))).flat();
+  const receivers = Array.from({ length: 10 }, (_, bot) => ({ botId: `b${bot}`, audio: true, video: true }));
+  const r = evaluateStep(input({ samples, receivers, expectedBots: 10, windowSeconds: 180 }), slo);
+  assert.equal(r.verdict, 'fail');
+  assert.equal(r.noMediaPct, 30);
+});
+
+test('A minority with bad quality does not vanish in the average', () => {
+  const samples = Array.from({ length: 100 }, (_, i) => ({ botId: `b${i}`, sample: sample(i < 6 ? { audioLost: 40 } : {}) }));
+  const r = evaluateStep(input({ samples, expectedBots: 100 }), slo);
+  assert.ok(r.audioLossPct < slo.maxAudioLossPct);
+  assert.equal(r.affectedPct, 6);
+  assert.equal(r.verdict, 'fail');
+});
+
+test('If nobody can join, the step failed. A missing Prometheus value voids it', () => {
+  assert.equal(evaluateStep(input({ samples: [], receivers: [], expectedBots: 5, failedBots: 5 }), slo).verdict, 'fail');
+  assert.equal(evaluateStep(input({ missingRules: ['cpu'] }), slo).verdict, 'invalid');
+});
+
+test('Quantities: sizes of a scenario are checked, quotas accept every Kubernetes form', () => {
+  assert.equal(scenarioSchema.safeParse({ ...base, bot: { cpu: '2Gi' } }).success, false);
+  assert.equal(scenarioSchema.safeParse({ ...base, bot: { memory: '500m' } }).success, false);
+  assert.deepEqual([parseCpu('2k'), parseBytes('1Ti'), parseBytes('1G')], [2000, 1024 ** 4, 1e9]);
+});
+
+test('Slow joins of throttled bots void the step, fast joins do not care', () => {
+  const slow = { joinSeconds: [90, 90, 90], joinThrottledPcts: [80, 70, 5] };
+  assert.equal(evaluateStep(input(slow), slo).verdict, 'invalid');
+  assert.equal(evaluateStep(input({ ...slow, joinThrottledPcts: [10, 80, 5] }), slo).verdict, 'fail');
+  assert.equal(evaluateStep(input({ ...slow, joinSeconds: [3, 3, 3] }), slo).verdict, 'pass');
+});
+
+test('Throttling between two cgroup readings', () => {
+  const at = (periods: number, throttled: number) => ({ usageUs: 0, periods, throttled, at: 0 });
+  assert.equal(throttledPct(at(100, 10), at(200, 60)), 50);
+  assert.equal(throttledPct(at(100, 10), at(100, 10)), undefined);
+  assert.equal(throttledPct(undefined, at(1, 1)), undefined);
+});
+
+test('Failed bots may be missing in the counts of BBB, broken ones may still be listed', () => {
+  const bbb = { participants: 499, expectedParticipants: 500, videos: 19, expectedVideos: 20 };
+  assert.equal(evaluateStep(input({ bbb }), slo).verdict, 'fail');
+  assert.equal(evaluateStep(input({ bbb: { ...bbb, notIn: 1, videosNotIn: 1 } }), slo).verdict, 'pass');
+  assert.equal(evaluateStep(input({ bbb: { ...bbb, participants: 500, videos: 21, videosGone: 1 } }), slo).verdict, 'pass');
+});
+
+test('A step fails if nobody new gets in, also among many earlier users', () => {
+  const joins = (failed: number) => evaluateStep(input({ expectedBots: 610, failedBots: failed, newJoins: { bots: 10, failed } }), slo).verdict;
+  assert.deepEqual([joins(10), joins(1)], ['fail', 'pass']);
+});
+
+test('A plan with too many measurements is refused before anything starts', () => {
+  const plan = (holdSeconds: number) => validatePlan(scenarioSchema.parse({ name: 'x', target: 't', roles: [{ name: 'a', fill: true }], load: { mode: 'fixed', usersPerMeeting: 1000, holdSeconds } })).length;
+  assert.deepEqual([plan(2500), plan(3600)], [0, 1]);
+});
+
+test('A single short hang does not void a long test, a repeated one does', () => {
+  const good = input().samples[0]!.sample;
+  const samples = (hangs: number) => Array.from({ length: 100 }, (_, i) => ({ botId: 'a', sample: { ...good, ...(i < hangs ? { stalled: true } : {}) } }));
+  const verdict = (hangs: number) => evaluateStep(input({ samples: samples(hangs), windowSeconds: 500, senders: ['a'], receivers: undefined }), slo).verdict;
+  assert.deepEqual([verdict(1), verdict(10)], ['pass', 'invalid']);
+});
+
+test('Freezes are counted per real time, also for a bot that reports less often', () => {
+  const good = input().samples[0]!.sample;
+  const bot = (botId: string, count: number, seconds: number, freezes: number) =>
+    Array.from({ length: count }, () => ({ botId, sample: { ...good, videoStreams: 5, steadyStreams: 5, seconds, freezes } }));
+  // 24 intervals of 7.5 s with 1.5625 freezes in 5 streams: 2.5 per stream and minute, allowed are 3.
+  const samples = [...Array.from({ length: 9 }, (_, i) => bot(`b${i}`, 36, 5, 0)).flat(), ...bot('slow', 24, 7.5, 1.5625)];
+  assert.equal(evaluateStep(input({ expectedBots: 10, samples, windowSeconds: 180, receivers: undefined }), slo).affectedPct, 0);
+});
+
+test('Config refuses addresses with a password and does not repeat it', async () => {
+  const { loadConfig } = await import('../src/controller/config.ts');
+  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const path = `${await mkdtemp('/tmp/config-')}/c.yaml`;
+  await writeFile(path, 'adminToken: 0123456789abcdef\npublicUrl: http://c\nbackend: { type: external }\nprometheusUrl: http://user:geheim@prom\ntargets: {}\n');
+  assert.throws(() => loadConfig(path), (err: Error) => /must not contain/.test(err.message) && !/geheim/.test(err.message));
+});
+
+test('Small Prometheus values stay visible in the reason, a negative limit is refused', () => {
+  const r = evaluateStep(input({ prometheus: [{ name: 'errors', value: 0.002, max: 0.001 }] }), slo);
+  assert.ok(r.reasons.includes('errors: 0.002 > 0.001'));
+  const plan = scenarioSchema.parse({ name: 'x', target: 't', roles: [{ name: 'a', fill: true }], load: { mode: 'fixed', usersPerMeeting: 5 }, slo: { prometheus: [{ name: 'a', query: 'q', max: -1 }] } });
+  assert.equal(validatePlan(plan).length, 1);
+});
+
+test('Evaluation: a camera does not hide that the shared screen is gone', () => {
+  const step = (screenPackets: number | undefined) => evaluateStep(input({
+    samples: ['a', 'b'].map((botId) => ({ botId, sample: sample({ screenPackets }) })),
+    receivers: ['a', 'b'].map((botId) => ({ botId, audio: true, video: true, screen: true })),
+  }), slo);
+  assert.equal(step(0).verdict, 'fail');
+  assert.equal(step(0).noMediaPct, 100);
+  assert.equal(step(50).verdict, 'pass');
+  assert.equal(step(undefined).verdict, 'pass');
+});
+
+test('Statistics: packets of the shared screen are counted on their own', async () => {
+  const { StatsCollector } = await import('../src/bot/rtcStats.ts');
+  const collector = new StatsCollector();
+  const stream = (track: string, packets: number) => ({ kind: 'video', packets, lost: 0, frames: packets, freezes: 0, track });
+  const read = async (raw: object) => (await collector.sample({ evaluate: async () => ({ connected: 1, ...raw }) } as never)).screenPackets;
+  assert.equal(await read({ streams: { a: stream('cam', 10), b: stream('screen', 5) }, screenTrack: 'screen' }), 5);
+  assert.equal(await read({ streams: { a: stream('cam', 20), b: stream('screen', 5) }, screenTrack: 'screen' }), 0);
+  assert.equal(await read({ streams: { a: stream('cam', 30) } }), 0);
+  assert.equal(await read({ streams: { a: stream('cam', 40) }, screenTrack: 'preview' }), undefined);
 });

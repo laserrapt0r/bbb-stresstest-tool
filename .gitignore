@@ -28,3 +28,8 @@ dev/proxy-spike/.certs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*

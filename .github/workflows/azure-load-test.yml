@@ -1,0 +1,211 @@
+name: Azure load test
+
+# Creates a cluster in Azure, runs one scenario, keeps the report and deletes everything.
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: File in scenarios/
+        default: small-check.yaml
+        required: true
+      vm_size:
+        description: VM size of the bot nodes
+        type: choice
+        default: auto
+        options: [auto, Standard_F8s_v2, Standard_F16s_v2, Standard_F32s_v2, Standard_D16as_v5, Standard_D32as_v5]
+      location:
+        description: Azure region
+        default: germanywestcentral
+        required: true
+      max_minutes:
+        description: Stop the test after this time (at most 300)
+        default: '240'
+        required: true
+      self_test:
+        description: Self-test with 2 bots first
+        type: boolean
+        default: true
+      language:
+        description: Language of the report
+        type: choice
+        options: [de, en]
+
+permissions:
+  contents: read
+
+# Two tests at the same time would measure each other.
+concurrency:
+  group: azure-load-test
+
+env:
+  WORK: /tmp/bbb-stress
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      prefix: ${{ steps.name.outputs.prefix }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: name
+        run: echo "prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Build the images unless this commit already has them
+        env:
+          PREFIX: ${{ steps.name.outputs.prefix }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for target in controller bot; do
+            image="$PREFIX/$target:$GITHUB_SHA"
+            docker manifest inspect "$image" >/dev/null 2>&1 && continue
+            docker build --target "$target" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$image" .
+            docker push "$image"
+          done
+
+  test:
+    needs: images
+    runs-on: ubuntu-latest
+    # GitHub ends jobs after 6 hours.
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+      id-token: write
+    env:
+      REPORT: /tmp/report
+      KUBECONFIG: /tmp/bbb-stress/kubeconfig
+      MAX_MINUTES: ${{ inputs.max_minutes }}
+      LANGUAGE: ${{ inputs.language }}
+      LOCATION: ${{ inputs.location }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts && npm run build
+
+      - name: Check that the safety net is on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/azure-cleanup.yml" --jq .state)
+          if [ "$state" != active ]; then echo "::error::Enable the workflow 'Azure cleanup' first (Actions > Azure cleanup). It is $state"; exit 1; fi
+
+      - name: Check the scenario and plan the nodes
+        id: plan
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          VM_SIZE: ${{ inputs.vm_size }}
+          BBB_API_URL: ${{ secrets.BBB_API_URL }}
+          BBB_SECRET: ${{ secrets.BBB_SECRET }}
+          BBB_CHECKSUM: ${{ vars.BBB_CHECKSUM }}
+          IMAGE_CONTROLLER: ${{ needs.images.outputs.prefix }}/controller:${{ github.sha }}
+          IMAGE_BOT: ${{ needs.images.outputs.prefix }}/bot:${{ github.sha }}
+        run: |
+          if ! [[ "$MAX_MINUTES" =~ ^[0-9]{1,3}$ ]] || [ "$MAX_MINUTES" -gt 300 ]; then echo "max_minutes must be a number up to 300"; exit 1; fi
+          node deploy/azure/plan.mjs "scenarios/$(basename "$SCENARIO")" "$WORK"
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Check the vCPU quota
+        env:
+          FAMILY: ${{ steps.plan.outputs.quota_family }}
+          NEEDED: ${{ steps.plan.outputs.quota_cpu }}
+        run: |
+          for quota in "$FAMILY" cores; do
+            read -r used limit < <(az vm list-usage --location "$LOCATION" --query "[?name.value=='$quota'].[currentValue, limit]" -o tsv) || true
+            if [ -z "${limit:-}" ]; then echo "::warning::Quota $quota not found in $LOCATION"; continue; fi
+            echo "$quota: $used of $limit vCPU used, $NEEDED needed"
+            if [ $((limit - used)) -lt "$NEEDED" ]; then echo "::error::Quota $quota in $LOCATION is too small"; exit 1; fi
+          done
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Create the cluster
+        working-directory: deploy/azure/terraform
+        env:
+          ARM_USE_OIDC: 'true'
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TF_VAR_run_id: ${{ github.run_id }}
+          TF_VAR_run_attempt: ${{ github.run_attempt }}
+          TF_VAR_expires: ${{ steps.plan.outputs.expires }}
+          TF_VAR_location: ${{ inputs.location }}
+          TF_VAR_bot_vm_size: ${{ steps.plan.outputs.bot_vm_size }}
+          TF_VAR_system_vm_size: ${{ steps.plan.outputs.system_vm_size }}
+          TF_VAR_bot_nodes: ${{ steps.plan.outputs.nodes }}
+        run: |
+          terraform init -input=false -lockfile=readonly
+          terraform apply -input=false -auto-approve
+          (umask 077; terraform output -raw kube_config > "$KUBECONFIG")
+          terraform output -json outbound_ip_ids | jq -r '.[]' | while read -r id; do
+            echo "The bots reach BBB from $(az network public-ip show --ids "$id" --query ipAddress -o tsv)"
+          done
+
+      - name: Run the test
+        id: run
+        env:
+          SELF_TEST: ${{ inputs.self_test }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: deploy/azure/test.sh
+
+      # After an abort or an error: whatever the controller has measured so far.
+      - name: Save an interim result
+        if: always() && steps.run.outcome != 'success' && steps.run.outcome != 'skipped'
+        timeout-minutes: 3
+        run: deploy/azure/test.sh collect || true
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/report
+          if-no-files-found: warn
+          retention-days: 90
+
+  # A job of its own: it also runs after a timeout or an abort, when the test job has no time left.
+  delete:
+    needs: test
+    if: always() && needs.test.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      id-token: write
+    steps:
+      # always(): a second click on "Cancel" must not stop the deletion.
+      - uses: azure/login@v2
+        if: always()
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Delete the resource group
+        if: always()
+        run: |
+          # AKS copies the tags to its own group MC_..., which goes away with the cluster.
+          find_groups() { az group list --tag "run=$GITHUB_RUN_ID" --query "[?starts_with(name, 'bbb-stress-')].name" -o tsv; }
+          for attempt in 1 2 3 4 5 6; do
+            groups=$(find_groups) || { sleep 60; continue; }
+            if [ -z "$groups" ]; then echo "Nothing left in Azure"; exit 0; fi
+            for group in $groups; do
+              echo "Deleting $group (attempt $attempt)"
+              az group delete --name "$group" --yes || sleep 120
+            done
+          done
+          groups=$(find_groups)
+          if [ -n "$groups" ]; then echo "::error::Still in Azure and causing costs: $groups"; exit 1; fi

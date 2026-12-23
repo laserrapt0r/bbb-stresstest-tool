@@ -25,12 +25,16 @@ const count = z.number().min(0);
 
 /** One heartbeat interval of one bot. Counters are deltas. */
 const sampleSchema = z.object({
+  /** Real length of the interval. A busy bot reports less often. */
+  seconds: count.optional(),
   audioPackets: count,
   audioLost: count,
   videoPackets: count,
   videoLost: count,
   framesDecoded: count,
   freezes: count,
+  /** Video packets of the shared screen alone, 0 if none is shown. A camera would hide a missing screen. */
+  screenPackets: count.optional(),
   /** Inbound video streams of this interval. */
   videoStreams: count,
   /** Those shown without a break during the whole interval. Only they count for freezes. */
@@ -57,6 +61,8 @@ export const heartbeatSchema = z.object({
   /** The bot itself broke, e.g. its browser crashed. That says nothing about the server. */
   generatorFault: z.boolean().optional(),
   joinSeconds: count.optional(),
+  /** CPU throttling of the bot while it joined. Explains slow joins that are not the server's fault. */
+  joinThrottledPct: count.optional(),
   sample: sampleSchema.optional(),
   missingSelectors: z.array(z.string().max(60)).max(50).optional(),
 });

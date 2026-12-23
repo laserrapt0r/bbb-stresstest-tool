@@ -7,5 +7,6 @@ meetings: 10
 roles:
   - { name: lecturer, count: 1, moderator: true, audio: microphone, webcam: true, nextSlideEverySeconds: 60 }
   - { name: camera, count: 4, audio: microphone, webcam: true }
-  - { name: listener, fill: true, audio: listen }
+  - { name: listener, fill: true, audio: listen, cpu: 750m, memory: 768Mi }
 load: { mode: fixed, usersPerMeeting: 30, joinPerSecond: 3, holdSeconds: 1200, settleSeconds: 60 }
+bot: { cpu: 1500m, memory: 1Gi }

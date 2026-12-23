@@ -1,0 +1,12 @@
+name: Podium mit 5 Kameras und 500 Zuhörern
+nameEn: Panel with 5 cameras and 500 listeners
+description: Fünf Personen reden mit Kamera, bis zu 500 Zuhörer ohne Kamera sehen zu.
+descriptionEn: Five people talk with camera, up to 500 listeners without camera watch.
+target: testserver
+meetings: 1
+roles:
+  - { name: host, count: 1, moderator: true, audio: microphone, webcam: true }
+  - { name: speaker, count: 4, audio: microphone, webcam: true }
+  - { name: listener, fill: true, audio: listen, cpu: 750m, memory: 768Mi }
+load: { mode: steps, startUsers: 105, stepUsers: 100, maxUsers: 505, joinPerSecond: 2, holdSeconds: 180, settleSeconds: 30 }
+bot: { cpu: 1500m, memory: 1Gi }

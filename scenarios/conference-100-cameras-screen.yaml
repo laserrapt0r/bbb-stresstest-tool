@@ -1,0 +1,12 @@
+name: Konferenz mit 100 Kameras und Bildschirm, 5 reden
+nameEn: Conference with 100 cameras and shared screen, 5 talk
+description: Alle 100 Nutzer sind mit Audio und Kamera verbunden, 5 davon reden gleichzeitig, eine Person teilt den Bildschirm. Der Moderator empfängt alle Kameras und braucht deshalb einen großen Bot.
+descriptionEn: All 100 users are connected with audio and camera, 5 of them talk at the same time, one person shares the screen. The moderator receives all cameras and therefore needs a large bot.
+target: testserver
+meetings: 1
+roles:
+  - { name: host, count: 1, moderator: true, audio: microphone, webcam: true, screenshare: true, cpu: "4", memory: 3Gi }
+  - { name: speaker, count: 4, audio: microphone, webcam: true }
+  - { name: participant, fill: true, audio: microphone, muted: true, webcam: true }
+load: { mode: steps, startUsers: 20, stepUsers: 20, maxUsers: 100, joinPerSecond: 1, holdSeconds: 180, settleSeconds: 30 }
+bot: { cpu: 1500m, memory: 1Gi }

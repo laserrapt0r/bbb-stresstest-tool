@@ -1,0 +1,12 @@
+name: Dauertest, 50 Nutzer für 2 Stunden
+nameEn: Endurance test, 50 users for 2 hours
+description: Gemischte Sitzung über 2 Stunden. Zeigt, ob die Qualität mit der Zeit nachlässt.
+descriptionEn: Mixed meeting for 2 hours. Shows whether the quality degrades over time.
+target: testserver
+meetings: 1
+roles:
+  - { name: presenter, count: 1, moderator: true, audio: microphone, webcam: true, screenshare: true, cpu: "2" }
+  - { name: speaker, count: 4, audio: microphone, webcam: true }
+  - { name: listener, fill: true, audio: listen, cpu: "1", memory: 768Mi }
+load: { mode: fixed, usersPerMeeting: 50, joinPerSecond: 1, holdSeconds: 7200, settleSeconds: 60 }
+bot: { cpu: 1500m, memory: 1Gi }

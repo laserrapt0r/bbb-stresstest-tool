@@ -14,6 +14,34 @@ function safeName(name: string): string {
   return safe === name ? name : `${safe}-${createHash('sha256').update(name).digest('hex').slice(0, 8)}`;
 }
 
+/** One file that no longer matches the schema must not hide all the others. */
+function readScenario(file: string, content: unknown): Scenario | undefined {
+  const parsed = scenarioSchema.safeParse(content);
+  if (!parsed.success) console.error(`${file}: ${parsed.error.message}`);
+  return parsed.data;
+}
+
+/** One damaged file, e.g. after a full disk, must not keep the controller from starting. */
+async function readAll<T>(dir: string, suffix: string, read: (text: string) => T): Promise<{ file: string; content: T }[]> {
+  const files = (await readdir(dir).catch(() => [] as string[])).filter((f) => f.endsWith(suffix));
+  const entries = await Promise.all(files.map(async (file) => {
+    try {
+      return [{ file, content: read(await readFile(join(dir, file), 'utf8')) }];
+    } catch (err) {
+      console.error(`${join(dir, file)}: ${String(err)}`);
+      return [];
+    }
+  }));
+  return entries.flat();
+}
+
+const readRecords = async <T extends { createdAt: string }>(dir: string): Promise<T[]> =>
+  (await readAll(dir, '.json', (text) => {
+    const record = JSON.parse(text) as T;
+    if (typeof record?.createdAt !== 'string') throw new Error('not a record');
+    return record;
+  })).map((e) => e.content).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
 /** Plain files on one PVC: a single controller replica and few writes need no database. */
 export class Store {
   private readonly writes = new Map<string, Promise<void>>();
@@ -45,48 +73,40 @@ export class Store {
     return this.writeJson(join(this.dataDir, 'runs', `${run.id}.json`), run);
   }
 
-  async listRuns(): Promise<RunRecord[]> {
-    const dir = join(this.dataDir, 'runs');
-    const files = (await readdir(dir)).filter((f) => f.endsWith('.json'));
-    const runs = await Promise.all(files.map(async (f) => JSON.parse(await readFile(join(dir, f), 'utf8')) as RunRecord));
-    return runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  listRuns(): Promise<RunRecord[]> {
+    return readRecords<RunRecord>(join(this.dataDir, 'runs'));
   }
 
   saveSeries(series: SeriesRecord): Promise<void> {
     return this.writeJson(join(this.dataDir, 'series', `${series.id}.json`), series);
   }
 
-  async listSeries(): Promise<SeriesRecord[]> {
-    const dir = join(this.dataDir, 'series');
-    const files = (await readdir(dir)).filter((f) => f.endsWith('.json'));
-    const series = await Promise.all(files.map(async (f) => JSON.parse(await readFile(join(dir, f), 'utf8')) as SeriesRecord));
-    return series.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  listSeries(): Promise<SeriesRecord[]> {
+    return readRecords<SeriesRecord>(join(this.dataDir, 'series'));
   }
 
   async listScenarios(): Promise<{ scenario: Scenario; builtin: boolean }[]> {
     const result: { scenario: Scenario; builtin: boolean }[] = [];
-    const builtin = await readdir(this.builtinDir).catch(() => [] as string[]);
-    for (const f of builtin.filter((name) => name.endsWith('.yaml'))) {
-      const scenario = scenarioSchema.parse(parse(await readFile(join(this.builtinDir, f), 'utf8')));
-      result.push({ scenario, builtin: true });
-    }
-    const dir = join(this.dataDir, 'scenarios');
-    for (const f of await readdir(dir)) {
-      if (!f.endsWith('.json')) continue;
-      const scenario = scenarioSchema.parse(JSON.parse(await readFile(join(dir, f), 'utf8')));
-      result.push({ scenario, builtin: false });
+    const builtin = await readAll(this.builtinDir, '.yaml', (text): unknown => parse(text));
+    const saved = await readAll(join(this.dataDir, 'scenarios'), '.json', (text): unknown => JSON.parse(text));
+    for (const [entries, isBuiltin] of [[builtin, true], [saved, false]] as const) {
+      for (const { file, content } of entries) {
+        const scenario = readScenario(file, content);
+        if (scenario) result.push({ scenario, builtin: isBuiltin });
+      }
     }
     // A saved scenario replaces the template of the same name, so everybody finds the same one by name.
-    const saved = new Set(result.filter((r) => !r.builtin).map((r) => r.scenario.name));
-    return result.filter((r) => !r.builtin || !saved.has(r.scenario.name));
+    const names = new Set(result.filter((r) => !r.builtin).map((r) => r.scenario.name));
+    return result.filter((r) => !r.builtin || !names.has(r.scenario.name));
   }
 
   /** Files from before 0.4 have no hash in their name. */
   private async removeLegacy(name: string): Promise<void> {
     if (safeName(name) === name) return;
     const path = join(this.dataDir, 'scenarios', `${legacyName(name)}.json`);
-    const content = await readFile(path, 'utf8').catch(() => undefined);
-    if (content && (JSON.parse(content) as Scenario).name === name) await rm(path, { force: true });
+    // Missing or damaged: nothing that belongs to this name.
+    const old = await readFile(path, 'utf8').then((text) => JSON.parse(text) as Scenario | null).catch(() => undefined);
+    if (old?.name === name) await rm(path, { force: true });
   }
 
   async saveScenario(s: Scenario): Promise<void> {

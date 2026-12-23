@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 import { loadConfig } from '../src/controller/config.ts';
-import { expectedMedia, Run } from '../src/controller/runner.ts';
+import { criticalSender, expectedMedia, Run } from '../src/controller/runner.ts';
 import { Store } from '../src/controller/store.ts';
 import { Series, seriesRequestSchema } from '../src/controller/series.ts';
-import { buildSlots } from '../src/shared/plan.ts';
+import { buildSlots, validatePlan } from '../src/shared/plan.ts';
 import { scenarioSchema } from '../src/shared/scenario.ts';
 
 const scenario = (name: string, users = 5) =>
@@ -52,7 +52,7 @@ test('Expected media: nobody hears or sees only themselves, viewers may be cut o
     roles: [{ name: 'speaker', count: 1, moderator: true, audio: 'microphone' }, { name: 'camera', count: 1, webcam: true }, { name: 'listener', fill: true }],
   });
   const media = (s: ReturnType<typeof build>) => { const seats = buildSlots(s); return seats.map((seat) => expectedMedia(seat, seats, s)); };
-  assert.deepEqual(media(build({})), [{ audio: false, video: true }, { audio: true, video: false }, { audio: true, video: true }]);
+  assert.deepEqual(media(build({})), [{ audio: false, video: true, screen: false }, { audio: true, video: false, screen: false }, { audio: true, video: true, screen: false }]);
   assert.equal(media(build({ webcamsOnlyForModerator: 'true' }))[2]?.video, false);
 });
 
@@ -83,7 +83,8 @@ test('Run: a pod only gets a seat of its size', () => {
   const run = new Run(sized, target, backend, async () => {}, { botStartTimeoutSeconds: 1 });
   const bots = (run as unknown as { bots: Map<string, { slot?: { role: { name: string } } }> }).bots;
   assert.equal(run.heartbeat({ botId: 'small', group: 1, state: 'idle' }).command, 'wait');
-  assert.equal(run.heartbeat({ botId: 'surplus', group: 1, state: 'idle' }).command, 'stop');
+  run.heartbeat({ botId: 'surplus', group: 1, state: 'idle' });
+  assert.equal(bots.get('surplus')?.slot, undefined);
   assert.equal(run.heartbeat({ botId: 'large', group: 0, state: 'idle' }).command, 'wait');
   assert.equal(bots.get('small')?.slot?.role.name, 'listener');
   assert.equal(bots.get('large')?.slot?.role.name, 'speaker');
@@ -105,4 +106,88 @@ test('Series: a stop during the self-test aborts, a stop during a start reaches 
   }, async () => {});
   await started.execute();
   assert.equal(stopped, true);
+});
+
+test('Only senders that nobody can replace are critical', () => {
+  const critical = (cameras: number) => {
+    const seats = buildSlots(scenarioSchema.parse({
+      name: 'x', target: 't', load: { mode: 'fixed', usersPerMeeting: cameras + 1 },
+      roles: [{ name: 'host', count: 1, moderator: true, audio: 'microphone', screenshare: true }, { name: 'camera', fill: true, webcam: true }],
+    }));
+    return seats.filter(criticalSender(seats)).length;
+  };
+  assert.equal(critical(3), 4);
+  assert.equal(critical(100), 1);
+});
+
+type Inner = {
+  bots: Map<string, { lastSeen: number; slot?: { id: number }; activated: boolean }>;
+  openSeats: Set<number>;
+  activateStep(step: number): Promise<void>;
+};
+const idleRun = (users: number) => new Run(
+  scenario('x', users), { apiUrl: 'http://x/api', secret: 's', checksum: 'sha256', description: '', ignoreTlsErrors: false, extraChromiumArgs: [] },
+  { start: async () => {}, stop: async () => {}, capacity: async () => ({ ok: true, notes: [] }) }, async () => {}, { botStartTimeoutSeconds: 1 },
+);
+
+test('Run: the replacement of a dead pod waits for its seat, a surplus bot leaves once all seats are open', async () => {
+  const run = idleRun(1);
+  const inner = run as unknown as Inner;
+  run.heartbeat({ botId: 'a', state: 'idle' });
+  // Faster than the notice of the death: it must not be sent away.
+  assert.equal(run.heartbeat({ botId: 'b', state: 'idle' }).command, 'wait');
+  assert.equal(inner.bots.get('b')?.slot, undefined);
+  inner.bots.get('a')!.lastSeen = 0;
+  run.heartbeat({ botId: 'b', state: 'idle' });
+  assert.equal(inner.bots.get('b')?.slot?.id, 0);
+  await inner.activateStep(0);
+  assert.equal(run.heartbeat({ botId: 'b', state: 'idle' }).command, 'join');
+  assert.equal(run.heartbeat({ botId: 'c', state: 'idle' }).command, 'stop');
+});
+
+test('Run: a replacement takes over even after the turn of the dead pod has come', async () => {
+  const run = idleRun(1);
+  const inner = run as unknown as Inner;
+  run.heartbeat({ botId: 'dead', state: 'idle' });
+  await inner.activateStep(0);
+  assert.equal(run.heartbeat({ botId: 'new', state: 'idle' }).command, 'wait');
+  inner.bots.get('dead')!.lastSeen = 0;
+  assert.equal(run.heartbeat({ botId: 'new', state: 'idle' }).command, 'join');
+});
+
+test('Run: a bot that takes an open seat late joins at once', async () => {
+  const run = idleRun(1);
+  await (run as unknown as Inner).activateStep(0);
+  assert.equal(run.heartbeat({ botId: 'late', state: 'idle' }).command, 'join');
+});
+
+test('Store: one damaged file does not hide the others', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'store-'));
+  const store = new Store(dir, join(dir, 'none'));
+  await store.init();
+  await store.saveRun({ id: 'ok', createdAt: '2026-01-01', scenario: scenario('x'), phase: 'finished', steps: [], log: [] });
+  await writeFile(join(dir, 'runs', 'empty.json'), '');
+  await writeFile(join(dir, 'runs', 'null.json'), 'null');
+  await writeFile(join(dir, 'scenarios', 'broken.json'), '{');
+  assert.deepEqual((await store.listRuns()).map((r) => r.id), ['ok']);
+  assert.deepEqual(await store.listScenarios(), []);
+});
+
+test('Scenario: a misspelled setting is an error, two rules need two names', () => {
+  const base = { name: 'x', target: 't', roles: [{ name: 'a', fill: true }], load: { mode: 'fixed', usersPerMeeting: 5 } };
+  assert.equal(scenarioSchema.safeParse({ ...base, slo: { maxJoinP95Second: 3 } }).success, false);
+  assert.equal(scenarioSchema.safeParse({ ...base, load: { ...base.load, usersPerMeeting: 1e9 } }).success, false);
+  const rule = { name: 'cpu', query: 'q', max: 1 };
+  assert.equal(validatePlan(scenarioSchema.parse({ ...base, slo: { prometheus: [rule, rule] } })).length, 1);
+});
+
+test('Store: a damaged file of an old version blocks neither saving nor deleting', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'store-'));
+  const store = new Store(dir, join(dir, 'none'));
+  await store.init();
+  await writeFile(join(dir, 'scenarios', 'Test__.json'), '{broken');
+  await store.saveScenario(scenario('Test ä'));
+  assert.equal((await store.listScenarios()).length, 1);
+  await store.deleteScenario('Test ä');
+  assert.equal((await store.listScenarios()).length, 0);
 });

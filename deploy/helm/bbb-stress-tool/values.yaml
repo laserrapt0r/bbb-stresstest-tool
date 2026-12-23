@@ -1,6 +1,6 @@
 image:
-  controller: registry.example.org/bbb-stress/controller:0.5.0
-  bot: registry.example.org/bbb-stress/bot:0.5.0
+  controller: registry.example.org/bbb-stress/controller:0.6.0
+  bot: registry.example.org/bbb-stress/bot:0.6.0
   pullPolicy: IfNotPresent
   pullSecrets: []
 
@@ -11,8 +11,8 @@ existingSecret: ""
 config:
   adminToken: ""        # at least 16 characters, e.g. openssl rand -hex 24
   language: en          # de or en: run logs, step reasons and API errors
-  maxBotsPerRun: 500
-  botStartTimeoutSeconds: 600
+  maxBotsPerRun: 2500
+  botStartTimeoutSeconds: 1200
   prometheusUrl: ""     # e.g. http://prometheus-operated.cattle-monitoring-system:9090
   grafanaUrl: ""        # dashboard URL, e.g. https://grafana.example.org/d/bbb-stress
   targets: {}

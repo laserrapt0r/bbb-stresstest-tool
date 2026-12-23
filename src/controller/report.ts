@@ -1,20 +1,23 @@
-import type { StepResult } from '../shared/evaluate.js';
+import { shownQuality, type StepResult } from '../shared/evaluate.js';
+import { bbbCounts } from './reportHtml.js';
 import type { Run, RunRecord } from './runner.js';
 
 const COLUMNS = [
   'usersPerMeeting', 'totalUsers', 'verdict', 'joinFailurePct', 'joinP95Seconds', 'audioLossPct', 'videoLossPct',
-  'jitterP95Ms', 'rttP95Ms', 'freezesPerMinute', 'audioPackets', 'videoPackets', 'framesDecoded', 'noMediaPct', 'botCpuP95Pct', 'botThrottledP95Pct',
+  'jitterP95Ms', 'rttP95Ms', 'freezesPerMinute', 'audioPackets', 'videoPackets', 'framesDecoded', 'noMediaPct', 'affectedPct', 'botCpuP95Pct', 'botThrottledP95Pct',
 ] as const;
 
-const csvCell = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`;
+/** A text that starts like a formula would be calculated by a spreadsheet. */
+const plain = (value: unknown) => (typeof value === 'string' && /^[=+\-@]/.test(value) ? `'${value}` : String(value ?? ''));
+const csvCell = (value: unknown) => `"${plain(value).replaceAll('"', '""')}"`;
 
 export function renderCsv(run: RunRecord): string {
   const header = [...COLUMNS, 'mediaPaths', 'participants', 'videos', 'serverMetrics', 'reasons'];
   const rows = run.steps.map((step) => [
-    ...COLUMNS.map((c) => step[c]),
+    ...COLUMNS.map((c) => ({ ...step, ...shownQuality(step) })[c]),
     Object.entries(step.mediaPaths).map(([path, n]) => `${path}:${n}`).join(' '),
-    step.meetingInfo.reduce((t, m) => t + m.participantCount, 0),
-    step.meetingInfo.reduce((t, m) => t + m.videoCount, 0),
+    bbbCounts(run, step)?.participants,
+    bbbCounts(run, step)?.videos,
     (step.serverMetrics ?? []).map((m) => `${m.name}=${m.value}`).join(' '),
     step.reasons.join('; '),
   ]);
@@ -24,11 +27,11 @@ export function renderCsv(run: RunRecord): string {
 const label = (value: string) => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\n', '\\n');
 
 const GAUGES: [string, string, (q: StepResult) => number | null][] = [
-  ['bbb_stress_audio_loss_percent', 'Audio packet loss of the last minute', (q) => q.audioLossPct],
-  ['bbb_stress_video_loss_percent', 'Video packet loss of the last minute', (q) => q.videoLossPct],
+  ['bbb_stress_audio_loss_percent', 'Audio packet loss of the last minute', (q) => shownQuality(q).audioLossPct],
+  ['bbb_stress_video_loss_percent', 'Video packet loss of the last minute', (q) => shownQuality(q).videoLossPct],
   ['bbb_stress_jitter_p95_milliseconds', 'Audio jitter P95 of the last minute', (q) => q.jitterP95Ms],
   ['bbb_stress_rtt_p95_milliseconds', 'Round trip time P95 of the last minute', (q) => q.rttP95Ms],
-  ['bbb_stress_freezes_per_minute', 'Video freezes per stream and minute', (q) => q.freezesPerMinute],
+  ['bbb_stress_freezes_per_minute', 'Video freezes per stream and minute', (q) => shownQuality(q).freezesPerMinute],
   ['bbb_stress_join_p95_seconds', 'Join time P95 of the run so far', (q) => q.joinP95Seconds],
   ['bbb_stress_join_failure_percent', 'Share of failed or lost bots', (q) => q.joinFailurePct],
   ['bbb_stress_bot_cpu_p95_percent', 'Bot CPU P95 relative to the limit', (q) => q.botCpuP95Pct],

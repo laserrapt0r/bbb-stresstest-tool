@@ -10,7 +10,7 @@ Qualität einbricht. Gesteuert wird es über eine Weboberfläche oder per REST-A
 
 ```text
 Browser ──> Controller (Web-UI und API, 1 Pod) ──> BBB-API oder Scalelite
-                │ legt pro Lauf einen Job an
+                │ legt pro Bot-Größe einen Job an
                 ▼
         Bot-Pods (je 1 Chromium) ──> Forward Proxy ──> BBB-Client, TURN
                 │ Heartbeat mit WebRTC-Messwerten
@@ -38,7 +38,8 @@ roles:
 load: { mode: steps, startUsers: 10, stepUsers: 10, maxUsers: 100, joinPerSecond: 1, holdSeconds: 180 }
 ```
 
-Vorlagen liegen in [scenarios/](scenarios/). Alle Werte lassen sich in der Oberfläche ändern.
+Vorlagen liegen in [scenarios/](scenarios/). Bis auf Beschreibung und `nextSlideEverySeconds` lassen sich alle
+Werte in der Oberfläche ändern. Diese beiden bleiben beim Speichern erhalten.
 Die Oberfläche gibt es auf Deutsch und Englisch, die Sprache folgt dem Browser und lässt sich oben rechts
 umstellen. Laufprotokolle, Gründe und API-Fehler kommen vom Server, ihre Sprache setzt `language` (`de` oder
 `en`, Standard `en`) in der Konfiguration.
@@ -51,7 +52,7 @@ umstellen. Laufprotokolle, Gründe und API-Fehler kommen vom Server, ihre Sprach
 | `meeting.presentationFile` | Datei, die beim Anlegen mitgeschickt wird (Name und Base64, in der Oberfläche per Datei-Auswahl) |
 | `meeting.presentationUrl` | Alternative zur Datei: URL, die BBB selbst abruft. BBB lehnt private Adressen ab |
 | `roles[].muted` | Mikrofon bleibt stumm. Standard ist freigeschaltet, sonst fehlt die Last der Audio-Mischung |
-| `roles[].nextSlideEverySeconds` | Der Presenter blättert im angegebenen Abstand weiter |
+| `roles[].nextSlideEverySeconds` | Der Presenter blättert im angegebenen Abstand weiter, bis zur letzten Folie |
 | `roles[].screenshare` | Genau ein Nutzer pro Sitzung (`count: 1`), weil BBB nur einen Presenter hat |
 | `roles[].cpu`, `roles[].memory` | Eigene Bot-Größe der Rolle, z. B. kleinere Zuhörer. Ohne Angabe gilt `bot` |
 | `slo` | Grenzwerte pro Stufe, optional auch Prometheus-Abfragen |
@@ -63,14 +64,18 @@ umstellen. Laufprotokolle, Gründe und API-Fehler kommen vom Server, ihre Sprach
 |---|---|
 | bestanden | Alle Grenzwerte eingehalten |
 | Grenze | Grenzwert verletzt, erwartete Medien fehlen oder BBB meldet andere Teilnehmer- oder Kamerazahlen. Der Lauf endet |
-| ungültig | Die Bots selbst waren überlastet oder abgestürzt, die Stufe sagt nichts über BBB aus |
+| ungültig | Die Messung ist nicht verwertbar: Bots waren überlastet oder abgestürzt, ein Prometheus-Wert fehlt, oder trotz guter Messwerte antwortet die BBB-API nicht. Die Stufe sagt nichts über BBB aus |
 
-Drei Regeln verhindern, dass ein Problem im Durchschnitt untergeht:
+Vier Regeln verhindern, dass ein Problem im Durchschnitt untergeht:
 
-- **Bots ohne Medien:** Wer kein Audio oder Video empfängt, obwohl jemand sendet, zählt einzeln. Mehr als
+- **Bots ohne Medien:** Wer kein Audio oder Video empfängt, obwohl jemand sendet, zählt einzeln. Ein geteilter
+  Bildschirm wird getrennt geprüft, damit laufende Kameras seinen Ausfall nicht verdecken. Mehr als
   `slo.maxNoMediaPct` (Standard 2 %) verletzen die Grenze.
-- **Sender:** Fehlt der Presenter, eine Kamera oder ein Sprecher, ist die Stufe nicht bestanden. Ist ein Sender
-  überlastet, ist sie ungültig, auch wenn alle Zuhörer ruhig laufen.
+- **Bots mit schlechter Qualität:** Auch wer selbst zu viel Verlust oder zu viele Freezes hat, zählt einzeln. Mehr als
+  `slo.maxAffectedPct` (Standard 5 %) verletzen die Grenze.
+- **Sender:** Fehlt der Presenter, ist die Stufe nicht bestanden. Ist er überlastet, ist sie ungültig, auch wenn alle Zuhörer
+  ruhig laufen. Dasselbe gilt für Kameras und Sprecher, solange es höchstens fünf pro Sitzung sind. Bei mehr fällt ein
+  einzelner nicht ins Gewicht und zählt wie jeder andere Bot.
 - **Teilnehmerzahl:** Abweichungen von der BBB-API sind nur im Rahmen von `slo.maxJoinFailurePct` erlaubt.
 
 `getMeetingInfo` meldet in BBB 3 und 4 bei `listenerCount` 0, reine Zuhörer zählen als Voice-Teilnehmer. Das
@@ -94,19 +99,24 @@ slo:
 
 ### Ein einzelner Lauf
 
-Jeder beendete Lauf zeigt die stabile Nutzerzahl, Diagramme über die Laststufen, die Tabelle aller Messwerte, das
-Protokoll und seine Downloads. Jedes Diagramm zeigt eine Kennzahl über die Nutzer pro Sitzung. Eine gestrichelte Linie
-markiert den Grenzwert, ein Ring markiert eine Stufe, die eine Grenze verletzt hat. Mit dem Mauszeiger oder den
-Pfeiltasten lassen sich die Werte ablesen.
+Der Bericht beginnt mit der Antwort: Wie viele Nutzer waren stabil, was hat die Grenze gesetzt, und wie belastbar ist das
+Ergebnis? Darunter folgen:
+
+- **Grenzwerte je Stufe:** Eine Tabelle zeigt, wie nah jede Kennzahl ihrem Grenzwert kam.
+- **Diagramme über die Laststufen:** Die knappsten Kennzahlen stehen vorn, der Rest ist eingeklappt. Eine gestrichelte Linie
+  markiert den Grenzwert, ein Ring eine Stufe, die ihn verletzt hat. Mauszeiger oder Pfeiltasten zeigen die Werte.
+- **Verlauf über die Zeit:** Graue Flächen sind die Messfenster.
+- **Testaufbau und Details:** Rollen, Bot-Größen, alle Messwerte und das Protokoll.
 
 ![Ergebnis eines Laufs mit Diagrammen und Protokoll](docs/screenshots/de-run.png)
 
 - **HTML-Bericht:** Eine eigenständige Datei mit allen Daten, Diagrammen und dem Protokoll. Sie funktioniert offline,
   lässt sich drucken und an Tickets oder Mails anhängen.
-- **CSV:** Die Stufenwerte für Excel oder LibreOffice.
+- **CSV:** Die Stufenwerte für Excel oder LibreOffice, mit Komma getrennt und mit Dezimalpunkt. Im deutschen Excel über
+  *Daten → Aus Text/CSV* öffnen, nicht per Doppelklick.
 - **Prometheus-Regeln:** Jede Regel aus `slo.prometheus` bekommt ein eigenes Diagramm.
-- **Einzelne Laststufe:** Ein Lauf im Modus `fixed` hat keinen Verlauf, seine Werte stehen daher ohne Diagramme in der
-  Tabelle.
+- **Einzelne Laststufe:** Ein Lauf im Modus `fixed` hat keine Diagramme über die Laststufen, zeigt aber den Verlauf
+  über die Zeit.
 
 ![Heruntergeladener HTML-Bericht](docs/screenshots/de-report.png)
 
@@ -258,13 +268,16 @@ meeting:
 
 ## Bereitstellung aus Git
 
+**Azure:** [docs/azure.de.md](docs/azure.de.md) beschreibt den Weg ohne eigenen Cluster. Ein Workflow baut alles auf, testet,
+sichert den Bericht und löscht alles wieder. Die folgenden Schritte gelten für einen vorhandenen Cluster.
+
 ### 1. Images bauen
 
 ```sh
-docker build --target controller -t REGISTRY/bbb-stress/controller:0.5.0 .
-docker build --target bot -t REGISTRY/bbb-stress/bot:0.5.0 .
-docker push REGISTRY/bbb-stress/controller:0.5.0
-docker push REGISTRY/bbb-stress/bot:0.5.0
+docker build --target controller -t REGISTRY/bbb-stress/controller:0.6.0 .
+docker build --target bot -t REGISTRY/bbb-stress/bot:0.6.0 .
+docker push REGISTRY/bbb-stress/controller:0.6.0
+docker push REGISTRY/bbb-stress/bot:0.6.0
 ```
 
 ### 2. Konfiguration als Secret anlegen
@@ -274,6 +287,8 @@ Geheimnisse gehören nicht ins Repo. Vorlage:
 ```yaml
 adminToken: "<openssl rand -hex 24>"
 language: de
+maxBotsPerRun: 2500             # höchstens so viele Bots pro Lauf
+botStartTimeoutSeconds: 1200    # so lange dürfen die Bot-Pods zum Starten brauchen
 prometheusUrl: http://prometheus.example:9090
 targets:
   testserver:
@@ -296,12 +311,18 @@ Nutzt BBB ein Zertifikat einer internen CA, kommt diese als Secret mit dem Schl�
 ```sh
 helm upgrade --install bbb-stress deploy/helm/bbb-stress-tool -n NAMESPACE \
   --set existingSecret=bbb-stress-config \
-  --set image.controller=REGISTRY/bbb-stress/controller:0.5.0 \
-  --set image.bot=REGISTRY/bbb-stress/bot:0.5.0 \
+  --set image.controller=REGISTRY/bbb-stress/controller:0.6.0 \
+  --set image.bot=REGISTRY/bbb-stress/bot:0.6.0 \
   --set ingress.enabled=true --set ingress.host=bbb-stress.example.org
 ```
 
+Eine geänderte Konfiguration startet den Controller neu und beendet damit einen laufenden Test. Mit `existingSecret` ist der Neustart
+nach einer Änderung von Hand nötig: `kubectl -n NAMESPACE rollout restart deployment/bbb-stress`.
+
 In Rancher lässt sich das Chart auch über ein Git-Repository unter *Apps → Repositories* einbinden.
+
+**Deinstallieren:** `helm uninstall` löscht auch das Volume mit allen Läufen und gespeicherten Szenarien. Berichte vorher
+herunterladen.
 
 **Bot-Einstellungen:** Image, Node-Pool, Tolerations, Pull-Secrets und die interne Adresse des Controllers kommen aus den
 Helm-Werten, auch mit `existingSecret`. Ein Block `backend` oder `publicUrl` im Secret überschreibt sie. Ein Secret aus
@@ -320,7 +341,7 @@ Alle Pods laufen nach dem Profil `restricted` mit `readOnlyRootFilesystem`. Chro
   100 Nutzer mit Kamera oder 500 Zuhörer. Für die meisten Tests genügen `bot.cpu: 1500m` und `bot.memory: 1Gi`.
 - **Kalibrieren:** Vor großen Läufen dasselbe Szenario klein fahren und `bot.cpu` anpassen.
 - **Größe je Rolle:** Mit `roles[].cpu` und `roles[].memory` bekommen viele Zuhörer kleinere Pods als der Presenter. Der
-  Controller legt pro Größe einen eigenen Job an. Controller- und Bot-Image müssen dafür beide Version 0.5 haben.
+  Controller legt pro Größe einen eigenen Job an. Controller- und Bot-Image müssen dieselbe Version haben.
 - **Host-Last:** `bot.cpu` als Request und Limit schützt die Messung, das Tool sieht aber nur die CPU des eigenen
   Containers. Eine überbuchte Node erkennt es nicht, deshalb Node-Metriken in Grafana mitbeobachten.
 - **Join-Rate:** Die Rate gering halten, außer wenn gezielt ein Join-Sturm getestet wird. Sonst
@@ -334,7 +355,10 @@ erreichbar sein. `POST /api/runs` liefert das Token zurück.
 
 ## Status
 
-**Version 0.5** ergänzt die Bot-Größe je Rolle. Diese Funktion ist noch nicht getestet.
+**Version 0.6** ergänzt Azure-Testläufe, weitere Szenarien, einen neuen Bericht und strengere Regeln für die Bewertung. Geprüft mit Tests
+und simulierten Bots. Ein Lauf in Azure oder gegen einen echten BBB-Server steht noch aus.
+
+**Version 0.5** ergänzt die Bot-Größe je Rolle. Typprüfung und Tests laufen durch, ein Lauf im Cluster steht noch aus.
 
 **Version 0.4** wurde gegen einen echten Server mit BBB 4.0.8 geprüft: Selbsttest, Konferenzen mit 5 und 7 Bots und ein
 abgestürzter Bot, direkt über UDP. Für BBB 3.0.44 sind bisher nur Selektoren und Join-Parameter geprüft.
@@ -363,7 +387,7 @@ dev/check-chart.sh                 # Chart nur statisch prüfen
 dev/e2e.sh "$PWD/dev/e2e-config.yaml" dev/e2e-scenario.json 3   # Lauf gegen fake-bbb
 dev/e2e-series.sh "$PWD/dev/e2e-config.yaml" dev/e2e-scenario.json   # Testserie gegen fake-bbb
 dev/screenshots/run.sh             # Weboberfläche prüfen, docs/screenshots schreiben
-node scripts/check-selectors.mjs   # Selektoren mit den BBB-Tests vergleichen
+dev/node.sh node scripts/check-selectors.mjs v3.0.44 v4.0.8   # Selektoren mit den BBB-Tests vergleichen (ohne Versionen wird git gebraucht)
 dev/proxy-spike/run.sh             # WebRTC durch Forward Proxy
 python3 dev/bot-resources/charts.py   # Kurven und Tabelle des Sizing-Dokuments
 ```

@@ -1,0 +1,11 @@
+name: 20 Schulklassen mit je 25 Kameras
+nameEn: 20 school classes with 25 cameras each
+description: 20 Sitzungen gleichzeitig, alle mit Kamera, in jeder redet die Lehrkraft und teilt den Bildschirm.
+descriptionEn: 20 meetings at the same time, all with camera. In each, the teacher talks and shares the screen.
+target: testserver
+meetings: 20
+roles:
+  - { name: teacher, count: 1, moderator: true, audio: microphone, webcam: true, screenshare: true, cpu: "3", memory: 2Gi }
+  - { name: pupil, fill: true, audio: microphone, muted: true, webcam: true }
+load: { mode: fixed, usersPerMeeting: 25, joinPerSecond: 2, holdSeconds: 600, settleSeconds: 60 }
+bot: { cpu: 1500m, memory: 1Gi }

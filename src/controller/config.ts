@@ -2,8 +2,14 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { z } from 'zod';
 
+/** fetch refuses such addresses and quotes them in its error, password included. */
+const plainUrl = z.url().refine((url) => {
+  const { username, password } = new URL(url);
+  return !username && !password;
+}, { error: 'must not contain a user name or password', abort: true });
+
 const targetSchema = z.object({
-  apiUrl: z.url(),
+  apiUrl: plainUrl,
   secret: z.string().min(1),
   checksum: z.enum(['sha1', 'sha256', 'sha384', 'sha512']).default('sha256'),
   description: z.string().default(''),
@@ -26,15 +32,15 @@ const configSchema = z.object({
   /** Language of run logs, step reasons and API errors. */
   language: z.enum(['de', 'en']).default('en'),
   targets: z.record(z.string(), targetSchema),
-  maxBotsPerRun: z.number().int().positive().default(500),
+  maxBotsPerRun: z.number().int().positive().default(2500),
   dataDir: z.string().default('/data'),
   scenarioDir: z.string().default('/app/scenarios'),
   /** URL under which bots reach this controller. */
   publicUrl: z.url(),
-  prometheusUrl: z.url().optional(),
+  prometheusUrl: plainUrl.optional(),
   grafanaUrl: z.url().optional(),
   /** Seconds to wait until every bot of a run has checked in. */
-  botStartTimeoutSeconds: z.number().int().positive().default(600),
+  botStartTimeoutSeconds: z.number().int().positive().default(1200),
   backend: z.discriminatedUnion('type', [
     z.object({ type: z.literal('external') }),
     z.object({

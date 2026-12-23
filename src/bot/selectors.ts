@@ -16,6 +16,8 @@ export const ui = {
   webcamJoined: 'button[data-test="leaveVideo"]',
   startScreenShare: 'button[data-test="startScreenShare"]',
   screenShareJoined: 'button[data-test="stopScreenShare"]',
+  /** Where everybody sees the shared screen. */
+  screenVideo: 'video#screenshareVideo',
   nextSlide: 'button[data-test="nextSlide"]',
 } as const;
 
@@ -27,4 +29,5 @@ export const joinParameters = [
   'bbb_skip_check_audio',
   'bbb_auto_share_webcam',
   'bbb_skip_video_preview',
+  'bbb_show_session_details_on_join',
 ] as const;

@@ -19,14 +19,25 @@ export function usersPerStep(load: Scenario['load']): number[] {
   return steps;
 }
 
+/** About 220 bytes each, kept in memory until the end of a step. The chart gives the controller 512 MiB, half of it as heap. */
+const MAX_SAMPLES_PER_STEP = 500_000;
+const SAMPLE_SECONDS = 5;
+
 export function validatePlan(s: Scenario): string[] {
   const errors: string[] = [];
+  const names = s.slo.prometheus.map((r) => r.name);
+  if (new Set(names).size < names.length) errors.push(t('plan.ruleNames'));
+  if (s.slo.prometheus.some((r) => r.max < 0)) errors.push(t('plan.negativeRule'));
   const fixed = s.roles.reduce((sum, r) => sum + (r.count ?? 0), 0);
   const fills = s.roles.filter((r) => r.fill).length;
   const steps = usersPerStep(s.load);
   const first = steps[0] ?? 0;
   const last = steps.at(-1) ?? 0;
 
+  const bots = last * s.meetings;
+  if ((bots * s.load.holdSeconds) / SAMPLE_SECONDS > MAX_SAMPLES_PER_STEP) {
+    errors.push(t('api.tooManySamples', { seconds: Math.floor((MAX_SAMPLES_PER_STEP * SAMPLE_SECONDS) / bots) }));
+  }
   if (fills > 1) errors.push(t('plan.oneFill'));
   if (first < fixed) errors.push(t('plan.firstStep', { first, fixed }));
   if (fills === 0 && last !== fixed) {
@@ -67,19 +78,17 @@ export function buildSlots(s: Scenario): Slot[] {
   return slots;
 }
 
-export function parseCpu(q: string): number {
-  return q.endsWith('m') ? Number(q.slice(0, -1)) / 1000 : Number(q);
+/** Kubernetes quantities. Quotas may come back in any of these forms. */
+export function parseBytes(q: string): number {
+  const m = /^(\d+(?:\.\d+)?)([KMGTPE]i|[kKMGTPE]|m)?$/.exec(q);
+  if (!m) throw new Error(t('plan.badQuantity', { value: q }));
+  const unit = m[2] ?? '';
+  if (unit === 'm') return Number(m[1]) / 1000;
+  const power = unit ? 'KMGTPE'.indexOf(unit[0]!.toUpperCase()) + 1 : 0;
+  return Number(m[1]) * (unit.endsWith('i') ? 1024 : 1000) ** power;
 }
 
-export function parseBytes(q: string): number {
-  const m = /^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|K|M|G|T|m)?$/.exec(q);
-  if (!m) throw new Error(t('plan.badQuantity', { value: q }));
-  const factor: Record<string, number> = {
-    Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3, Ti: 1024 ** 4,
-    K: 1e3, M: 1e6, G: 1e9, T: 1e12, m: 1e-3,
-  };
-  return Number(m[1]) * (m[2] ? (factor[m[2]] ?? 1) : 1);
-}
+export const parseCpu = parseBytes;
 
 /** Bots of the same size. Each group becomes a job of its own, because all pods of a job are equal. */
 export interface BotGroup {
@@ -114,6 +123,12 @@ export function botGroups(s: Scenario): BotGroup[] {
 export function groupOf(s: Scenario, groups: BotGroup[], role: Role): number {
   const size = roleSize(s, role);
   return groups.findIndex((g) => sameSize(g, size));
+}
+
+/** Users of a role in one full meeting. */
+export function usersOfRole(s: Scenario, role: Role): number {
+  if (!role.fill) return role.count ?? 0;
+  return Math.max(0, (usersPerStep(s.load).at(-1) ?? 0) - s.roles.reduce((sum, r) => sum + (r.count ?? 0), 0));
 }
 
 export function resourceNeed(s: Scenario) {

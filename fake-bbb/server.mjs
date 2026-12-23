@@ -21,7 +21,7 @@ const page = (meeting, user, webcam, screenshareAllowed) => `<!doctype html><tit
   <button data-test="joinVideo">video</button><button data-test="startSharingWebcam" hidden>start</button>
   <button data-test="leaveVideo" hidden>leave</button>
   <button data-test="startScreenShare">screen</button><button data-test="stopScreenShare" hidden>stop</button>
-</section><video id="v" autoplay muted playsinline width="320"></video>
+</section><video id="screenshareVideo" autoplay muted playsinline width="320"></video>
 <script>
 const q = (t) => document.querySelector('[data-test="' + t + '"]');
 const report = (data) => fetch('/fake/report', { method: 'POST', body: JSON.stringify({ meeting: ${JSON.stringify(meeting)}, user: ${JSON.stringify(user)}, ...data }) });
@@ -29,7 +29,7 @@ async function loop(stream) {
   const a = new RTCPeerConnection(), b = new RTCPeerConnection();
   a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
   b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
-  b.ontrack = (e) => { if (e.track.kind === 'video') document.getElementById('v').srcObject = e.streams[0]; };
+  b.ontrack = (e) => { if (e.track.kind === 'video') document.getElementById('screenshareVideo').srcObject = e.streams[0]; };
   stream.getTracks().forEach((t) => a.addTrack(t, stream));
   const offer = await a.createOffer(); await a.setLocalDescription(offer); await b.setRemoteDescription(offer);
   const answer = await b.createAnswer(); await b.setLocalDescription(answer); await a.setRemoteDescription(answer);
@@ -75,6 +75,7 @@ createServer(async (req, res) => {
 
   const id = url.searchParams.get('meetingID');
   const m = meetings.get(id);
+  if (call === 'getMeetings') return send(200, xml('<returncode>SUCCESS</returncode><meetings/>'));
   if (call === 'create') {
     meetings.set(id, { users: new Map() });
     return send(200, xml('<returncode>SUCCESS</returncode>'));

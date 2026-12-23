@@ -12,10 +12,11 @@ podman run -d --pod "$POD" --name "$POD-ctl" --memory=256m --cpus=1 --user 1001 
 sleep 3
 call() { podman exec "$POD-fake" node -e "
   const [m,p,f]=process.argv.slice(1);fetch('http://localhost:8080'+p,{method:m,headers:{authorization:'Bearer e2e-admin-token-1234',...(f?{'content-type':'application/json'}:{})},body:f||undefined}).then(async r=>console.log(await r.text()))" "$@"; }
-json() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const d=JSON.parse(s);console.log(eval(process.argv[1]))})" "$1"; }
+json() { podman exec -i "$POD-fake" node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const d=JSON.parse(s);console.log(eval(process.argv[1]))})" "$1"; }
 call PUT /api/scenarios "$(sed 's/"name":"e2e"/"name":"series-a"/' "$SCN")" >/dev/null
 call PUT /api/scenarios "$(sed 's/"name":"e2e"/"name":"series-b"/' "$SCN")" >/dev/null
 SERIES=$(call POST /api/series '{"name":"e2e series","scenarios":["series-a","series-b"],"pauseSeconds":3}' | json 'd.id'); echo "series=$SERIES"
+[ -n "$SERIES" ] || { echo "The series did not start"; exit 1; }
 SEEN=""; METRICS=0
 for _ in $(seq 1 ${E2E_TIMEOUT:-120}); do
   sleep 2

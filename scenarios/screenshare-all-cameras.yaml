@@ -5,6 +5,7 @@ descriptionEn: One person shares the desktop, everybody else shares camera and a
 target: testserver
 meetings: 1
 roles:
-  - { name: presenter, count: 1, moderator: true, audio: microphone, screenshare: true }
+  - { name: presenter, count: 1, moderator: true, audio: microphone, screenshare: true, cpu: "4", memory: 3Gi }
   - { name: participant, fill: true, audio: microphone, webcam: true }
 load: { mode: steps, startUsers: 5, stepUsers: 5, maxUsers: 50, joinPerSecond: 0.5, holdSeconds: 180, settleSeconds: 30 }
+bot: { cpu: "2", memory: 1Gi }

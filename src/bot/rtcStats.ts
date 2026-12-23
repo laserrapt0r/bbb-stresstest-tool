@@ -1,6 +1,7 @@
 import type { Page } from 'playwright';
 import { readFile } from 'node:fs/promises';
 import type { BotSample } from '../shared/protocol.js';
+import { ui } from './selectors.js';
 
 /** Runs in the page before any BBB code, so every peer connection gets recorded. */
 export const trackPeerConnections = `(() => {
@@ -9,7 +10,13 @@ export const trackPeerConnections = `(() => {
   window.__stressPcs = [];
   let next = 0;
   window.RTCPeerConnection = class extends Native {
-    constructor(...args) { super(...args); this.__stressId = next++; window.__stressPcs.push(this); }
+    constructor(...args) {
+      super(...args);
+      this.__stressId = next++;
+      // Chromium allows 500 connections per page and only frees closed ones that nobody holds any more.
+      window.__stressPcs = window.__stressPcs.filter((pc) => pc.connectionState !== 'closed');
+      window.__stressPcs.push(this);
+    }
   };
   // BBB pages the cameras by voice activity. A camera coming back to the page has a gap that WebRTC
   // counts as a freeze. So remember when each track last appeared in or vanished from a video element.
@@ -19,6 +26,10 @@ export const trackPeerConnections = `(() => {
     for (const video of document.querySelectorAll('video')) {
       for (const track of video.srcObject?.getVideoTracks?.() ?? []) visible.add(track.id);
     }
+    for (const [id, state] of shown) {
+      // Long gone, the connection has ended. Long tests would otherwise collect thousands.
+      if (!visible.has(id) && !state.visible && performance.now() - state.changed > 600000) shown.delete(id);
+    }
     for (const id of new Set([...visible, ...shown.keys()])) {
       if (shown.get(id)?.visible !== visible.has(id)) shown.set(id, { visible: visible.has(id), changed: performance.now() });
     }
@@ -26,22 +37,26 @@ export const trackPeerConnections = `(() => {
 })();`;
 
 interface RawTotals {
-  streams: Record<string, { kind: string; packets: number; lost: number; frames: number; freezes: number; visible?: boolean; changed?: number }>;
+  streams: Record<string, { kind: string; packets: number; lost: number; frames: number; freezes: number; track?: string; visible?: boolean; changed?: number }>;
   /** Clock of the page, for the time of the visibility changes. */
   now?: number;
   jitterMs?: number;
   rttMs?: number;
   mediaPath?: string;
   connected: number;
+  /** Id of the track that shows the shared screen. */
+  screenTrack?: string | undefined;
 }
 
-const readStats = (): Promise<RawTotals> =>
+const readStats = (screenVideo: string): Promise<RawTotals> =>
   (async () => {
     const pcs = ((window as unknown as { __stressPcs?: RTCPeerConnection[] }).__stressPcs ?? []).filter(
       (pc) => pc.connectionState !== 'closed',
     );
     const totals: RawTotals = { streams: {}, connected: 0, now: performance.now() };
     const shown = (window as unknown as { __stressShown?: Map<string, { visible: boolean; changed: number }> }).__stressShown;
+    const screen = (document.querySelector<HTMLVideoElement>(screenVideo)?.srcObject as MediaStream | null | undefined)?.getVideoTracks()[0];
+    if (screen?.readyState === 'live') totals.screenTrack = screen.id;
     const jitters: number[] = [];
     const rtts: number[] = [];
     const paths: string[] = [];
@@ -62,6 +77,7 @@ const readStats = (): Promise<RawTotals> =>
               lost: entry.packetsLost ?? 0,
               frames: entry.framesDecoded ?? 0,
               freezes: entry.freezeCount ?? 0,
+              track: entry.trackIdentifier,
               ...shown?.get(entry.trackIdentifier),
             };
             if (entry.kind === 'audio' && entry.jitter !== undefined) jitters.push(entry.jitter * 1000);
@@ -76,7 +92,8 @@ const readStats = (): Promise<RawTotals> =>
     );
     if (jitters.length) totals.jitterMs = Math.max(...jitters);
     if (rtts.length) totals.rttMs = Math.max(...rtts);
-    totals.mediaPath = paths[0];
+    // Audio, camera and screen can take different ways.
+    if (paths.length) totals.mediaPath = [...new Set(paths)].sort().join('+').slice(0, 60);
     return totals;
   })();
 
@@ -106,6 +123,12 @@ export async function readCgroupCpu(): Promise<(CgroupCpu & { limitCores: number
   }
 }
 
+/** Share of the CPU periods between two readings in which the container was throttled. */
+export function throttledPct(before: CgroupCpu | undefined, after: CgroupCpu | undefined): number | undefined {
+  if (!before || !after || after.periods <= before.periods) return undefined;
+  return Math.round(((after.throttled - before.throttled) / (after.periods - before.periods)) * 100);
+}
+
 const PAGE_TIMEOUT_MS = 10_000;
 const EMPTY: RawTotals = { streams: {}, connected: 0 };
 
@@ -118,7 +141,7 @@ export class StatsCollector {
     // An overloaded page may never answer. The CPU value has to get out anyway, it explains why.
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), PAGE_TIMEOUT_MS); });
-    const reading = page.evaluate(readStats);
+    const reading = page.evaluate(readStats, ui.screenVideo);
     reading.catch(() => undefined); // may still fail after the timeout won
     const answer = await Promise.race([reading, timeout]).finally(() => clearTimeout(timer));
     const raw = answer ?? EMPTY;
@@ -136,7 +159,14 @@ export class StatsCollector {
       ...(raw.rttMs !== undefined ? { rttMs: raw.rttMs } : {}),
       ...(raw.mediaPath !== undefined ? { mediaPath: raw.mediaPath } : {}),
       ...(answer ? {} : { stalled: true }),
+      // Since the last answer, because the counters also cover everything since then.
+      ...(raw.now !== undefined && this.previousNow > 0 && raw.now > this.previousNow ? { seconds: (raw.now - this.previousNow) / 1000 } : {}),
     };
+    if (answer) {
+      if (raw.screenTrack === undefined) sample.screenPackets = 0;
+      // The presenter sees a local preview, which has no inbound stream. That stays unknown.
+      else if (Object.values(raw.streams).some((s) => s.track === raw.screenTrack)) sample.screenPackets = 0;
+    }
     for (const [id, now] of Object.entries(raw.streams)) {
       const before = this.previous[id] ?? { kind: now.kind, packets: 0, lost: 0, frames: 0, freezes: 0 };
       const packets = Math.max(0, now.packets - before.packets);
@@ -147,6 +177,7 @@ export class StatsCollector {
       } else {
         sample.videoStreams += 1;
         sample.videoPackets += packets;
+        if (sample.screenPackets !== undefined && raw.screenTrack !== undefined && now.track === raw.screenTrack) sample.screenPackets += packets;
         sample.videoLost += lost;
         sample.framesDecoded += Math.max(0, now.frames - before.frames);
         // Tracks that never showed up in a video element count as usual, a freeze must not get lost.
@@ -158,6 +189,8 @@ export class StatsCollector {
       }
     }
     if (answer) {
+      // A late packet lowers the counter again. Without the highest value, the next loss would count twice.
+      for (const [id, now] of Object.entries(raw.streams)) now.lost = Math.max(now.lost, this.previous[id]?.lost ?? 0);
       this.previous = raw.streams;
       this.previousNow = raw.now ?? 0;
     }
@@ -165,9 +198,9 @@ export class StatsCollector {
     const cpu = await readCgroupCpu();
     if (cpu && this.previousCpu) {
       const wallUs = (cpu.at - this.previousCpu.at) * 1000;
-      const periods = cpu.periods - this.previousCpu.periods;
       if (wallUs > 0) sample.cpuPct = Math.round(((cpu.usageUs - this.previousCpu.usageUs) / wallUs / cpu.limitCores) * 100);
-      if (periods > 0) sample.throttledPct = Math.round(((cpu.throttled - this.previousCpu.throttled) / periods) * 100);
+      const throttled = throttledPct(this.previousCpu, cpu);
+      if (throttled !== undefined) sample.throttledPct = throttled;
     }
     this.previousCpu = cpu;
     return sample;

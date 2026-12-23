@@ -1,0 +1,12 @@
+name: Ansturm, 200 Nutzer in 20 Sekunden
+nameEn: Join storm, 200 users in 20 seconds
+description: Fast gleichzeitiger Beitritt wie zu Beginn einer Veranstaltung. Entscheidend sind Join-Dauer und Join-Fehler.
+descriptionEn: Almost simultaneous joins as at the start of an event. Join time and join failures matter most.
+target: testserver
+meetings: 1
+roles:
+  - { name: presenter, count: 1, moderator: true, audio: microphone, screenshare: true, cpu: "2" }
+  - { name: listener, fill: true, audio: listen }
+load: { mode: fixed, usersPerMeeting: 200, joinPerSecond: 10, holdSeconds: 180, settleSeconds: 30 }
+slo: { maxJoinP95Seconds: 20, maxJoinFailurePct: 1 }
+bot: { cpu: 1500m, memory: 1Gi }

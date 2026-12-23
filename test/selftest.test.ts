@@ -82,3 +82,11 @@ test('Newest stable release per line, without pre-releases and old lines', () =>
   const tags = ['v2.7.1', 'v3.0.9', 'v3.0.40', 'v4.0.0-rc.1', 'v4.0.0', 'v4.0.1', 'v4.1.0-alpha.1'];
   assert.deepEqual(latestReleases(tags), ['v3.0.40', 'v4.0.1']);
 });
+
+test('Self-test: a bot that broke itself fails, also if BBB still lists it', () => {
+  assert.equal(statusOf(run({ steps: [step({ verdict: 'invalid', generatorFaults: 1 })] }), 'join'), 'fail');
+});
+
+test('Self-test: throttled bots are mentioned', () => {
+  assert.equal(statusOf(run({ steps: [step({ verdict: 'invalid', botThrottledP95Pct: 60 })] }), 'botLoad'), 'warn');
+});

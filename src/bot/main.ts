@@ -3,8 +3,8 @@ import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium, type Browser, type Page } from 'playwright';
 import type { Assignment, BotCommand, BotSample, BotState, Heartbeat } from '../shared/protocol.js';
-import { joinMeeting, nextSlide } from './client.js';
-import { StatsCollector, trackPeerConnections } from './rtcStats.js';
+import { joinMeeting, nextSlide, sharesScreen } from './client.js';
+import { readCgroupCpu, StatsCollector, throttledPct, trackPeerConnections } from './rtcStats.js';
 
 const controllerUrl = required('CONTROLLER_URL').replace(/\/+$/, '');
 const runId = required('RUN_ID');
@@ -52,9 +52,12 @@ class Bot {
   private error: string | undefined;
   private generatorFault = false;
   private joinSeconds: number | undefined;
+  private joinThrottledPct: number | undefined;
   private missingSelectors: string[] | undefined;
   private browser: Browser | undefined;
   private page: Page | undefined;
+  private sharing = false;
+  private missingShares = 0;
   private stopping = false;
   private lastControllerContact = Date.now();
   private readonly stats = new StatsCollector();
@@ -80,6 +83,7 @@ class Bot {
       ...(this.error ? { error: this.error } : {}),
       ...(this.generatorFault ? { generatorFault: true } : {}),
       ...(this.joinSeconds !== undefined ? { joinSeconds: this.joinSeconds } : {}),
+      ...(this.joinThrottledPct !== undefined ? { joinThrottledPct: this.joinThrottledPct } : {}),
       ...(sample ? { sample } : {}),
       ...(this.missingSelectors ? { missingSelectors: this.missingSelectors } : {}),
     };
@@ -97,6 +101,7 @@ class Bot {
   private async join(a: Assignment): Promise<void> {
     this.state = 'joining';
     const started = Date.now();
+    const cpuBefore = await readCgroupCpu();
     let browserReady = false;
     try {
       this.browser = await chromium.launch({
@@ -117,8 +122,10 @@ class Bot {
       browserReady = true;
       this.missingSelectors = await joinMeeting(this.page, a.joinUrl, a.role, { probe: a.probe });
       this.joinSeconds = (Date.now() - started) / 1000;
+      this.joinThrottledPct = throttledPct(cpuBefore, await readCgroupCpu());
       if (this.generatorFault) return;
       this.state = 'joined';
+      this.sharing = a.role.screenshare;
       if (a.role.nextSlideEverySeconds) {
         this.slideTimer = setInterval(() => {
           if (this.page) void nextSlide(this.page);
@@ -130,6 +137,7 @@ class Bot {
       this.generatorFault = !browserReady;
       this.state = 'failed';
       this.error = describe(err);
+      this.joinThrottledPct = throttledPct(cpuBefore, await readCgroupCpu());
       console.error(`Join failed: ${this.error}`);
     }
   }
@@ -142,7 +150,17 @@ class Bot {
       return undefined;
     }
     try {
-      return await this.stats.sample(this.page);
+      const sample = await this.stats.sample(this.page);
+      if (this.sharing && !sample.stalled) {
+        this.missingShares = (await sharesScreen(this.page)) ? 0 : this.missingShares + 1;
+        // Twice in a row: the client may just be redrawing its buttons.
+        if (this.missingShares > 1 && !this.generatorFault) {
+          this.state = 'lost';
+          this.error = 'Screen share ended';
+          return undefined;
+        }
+      }
+      return sample;
     } catch (err) {
       if (!this.generatorFault) {
         this.state = 'lost';

@@ -90,5 +90,7 @@
   }
 
   window.initCharts = (root = document) => root.querySelectorAll('svg[data-chart]').forEach(attach);
+  // Printed reports show everything, also what is folded away on the screen.
+  window.addEventListener('beforeprint', () => document.querySelectorAll('.viz-root details').forEach((d) => { d.open = true; }));
   document.addEventListener('DOMContentLoaded', () => window.initCharts());
 })();

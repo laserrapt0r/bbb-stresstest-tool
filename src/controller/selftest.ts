@@ -45,7 +45,7 @@ export function evaluateSelfTest(run: RunRecord, expectRelay: boolean): SelfTest
   }
   add('start', 'ok');
 
-  const joinOk = step.joinFailurePct === 0;
+  const joinOk = step.joinFailurePct === 0 && !step.generatorFaults;
   add('join', joinOk ? 'ok' : 'fail', joinOk ? `${step.joinP95Seconds ?? '–'} s` : run.botErrors);
 
   const missing = run.missingSelectors ?? [];
@@ -63,17 +63,22 @@ export function evaluateSelfTest(run: RunRecord, expectRelay: boolean): SelfTest
   add('bbb', countsOk ? 'ok' : 'fail', info ? `${info.participantCount}/${info.videoCount}` : undefined);
 
   const paths = Object.keys(step.mediaPaths);
-  const relayOnly = paths.length > 0 && paths.every((path) => path.startsWith('relay'));
+  const relayOnly = paths.length > 0 && paths.every((path) => path.split('+').every((part) => part.startsWith('relay')));
   add('mediaPath', paths.length === 0 || (expectRelay && !relayOnly) ? 'fail' : 'ok', paths.join(', ') || undefined);
 
   const cpu = step.botCpuP95Pct;
+  const throttled = step.botThrottledP95Pct;
+  const { maxBotCpuPct, maxBotThrottledPct } = run.scenario.slo;
   if (cpu === null) add('botLoad', 'warn', t('selftest.noCpu'));
-  else add('botLoad', cpu > run.scenario.slo.maxBotCpuPct ? 'warn' : 'ok', `${cpu} %`);
+  else if (throttled !== null && throttled > maxBotThrottledPct) add('botLoad', 'warn', t('slo.botThrottled', { value: throttled, max: maxBotThrottledPct }));
+  else add('botLoad', cpu > maxBotCpuPct ? 'warn' : 'ok', `${cpu} %`);
 
   return { ok: !checks.some((c) => c.status === 'fail'), checks };
 }
 
-export function renderSelfTest(result: SelfTestResult, language: Language): string {
+export function renderSelfTest(result: SelfTestResult, language: Language, aborted = false): string {
+  // Whoever stopped it needs no advice on what is broken.
+  if (aborted) return `<p class="selftest-summary"><b>${esc(tr(language, 'outcome.aborted'))}</b></p>`;
   const label = { ok: 'selftest.ok', warn: 'selftest.warn', fail: 'selftest.fail' } as const;
   const rows = result.checks.map((check) => {
     const hint = check.status === 'ok' ? '' : tr(language, `selftest.hint.${check.id}`);

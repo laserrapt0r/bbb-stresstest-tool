@@ -84,7 +84,8 @@ export class BbbClient {
       signal: AbortSignal.timeout(30_000),
     });
     const xml = await res.text();
-    if (!res.ok && res.status !== 404) throw new Error(`${call}: HTTP ${res.status}`);
+    // Also a login page or a wrong path: only BBB answers with a return code.
+    if (!res.ok || xmlTag(xml, 'returncode') === undefined) throw new Error(t('bbb.noAnswer', { call, status: res.status }));
     return xml;
   }
 
